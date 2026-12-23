@@ -1,6 +1,6 @@
 /* NSG ROYAL RESORT — staff.js: hidden staff app core (staff.html). PIN screen, home tiles, bookings &
    calendar, booking detail actions and block dates. The new-link wizard, check and result screens are in
-   staff-link.js (window.NSG.Staff.views). State lives in memory; only the device id and the session token
+   staff-link.js, the import screen in staff-import.js, leads and guests in staff-crm.js (window.NSG.Staff.views). State lives in memory; only the device id and the session token
    (api.link.js) are persisted. Text: site.json "staff". */
 window.NSG = window.NSG || {};
 (function () {
@@ -20,7 +20,7 @@ window.NSG = window.NSG || {};
   const $ = (id) => document.getElementById(id);
   const DEVICE_KEY = 'nsg_staff_device';
   const ACTIVE = ['HOLD', 'PAYMENT_SUBMITTED', 'CONFIRMED'];
-  const PILL = { HOLD: ['hold', 'i-clock'], PAYMENT_SUBMITTED: ['pending', 'i-hourglass'], CONFIRMED: ['confirmed', 'i-check'], EXPIRED: ['closed', 'i-cross'], CANCELLED: ['closed', 'i-cross'], REJECTED: ['closed', 'i-cross'], BLOCKED: ['blocked', 'i-lock'] };
+  const PILL = { HOLD: ['hold', 'i-clock'], PAYMENT_SUBMITTED: ['pending', 'i-hourglass'], CONFIRMED: ['confirmed', 'i-check'], COMPLETED: ['confirmed', 'i-check'], EXPIRED: ['closed', 'i-cross'], CANCELLED: ['closed', 'i-cross'], REJECTED: ['closed', 'i-cross'], BLOCKED: ['blocked', 'i-lock'] };
 
   const S = window.NSG.Staff = {
     t: t, api: api, esc: esc, fill: fill, icon: icon, inr: inr, views: {},
@@ -53,6 +53,16 @@ window.NSG = window.NSG || {};
       $('sf-yes').addEventListener('click', () => { S.closeSheet(); resolve(true); });
     });
   });
+  /** Confirm dialog with a required reason (the server refuses a blank one); resolves the text, or '' for "No" */
+  S.confirmReason = (text, label, okLabel) => new Promise((resolve) => {
+    S.sheet(`<p class="sf-ask">${esc(text)}</p><label class="form-label" for="sf-reason">${esc(label)}</label><input class="form-input sf-reason" id="sf-reason" maxlength="300" autocomplete="off"><div class="sf-row2"><button type="button" class="btn btn-secondary btn-lg" id="sf-no">${esc(t.nav.no)}</button><button type="button" class="btn btn-primary btn-lg" id="sf-yes" disabled>${esc(okLabel)}</button></div>`, () => {
+      const box = $('sf-reason');
+      box.addEventListener('input', () => { $('sf-yes').disabled = !box.value.trim(); });
+      $('sf-no').addEventListener('click', () => { S.closeSheet(); resolve(''); });
+      $('sf-yes').addEventListener('click', () => { const v = box.value.trim(); if (!v) return; S.closeSheet(); resolve(v); });
+      box.focus();
+    });
+  });
   S.banner = function (msg, retry) {
     const host = $('sf-alert');
     host.innerHTML = `<div class="sf-banner" role="alert"><span>${esc(msg || t.errors.generic)}</span>${retry ? `<button type="button" class="btn btn-secondary btn-sm" id="sf-retry">${esc(t.nav.retry)}</button>` : ''}<button type="button" class="sf-iconbtn" id="sf-alert-x" aria-label="${esc(t.nav.close)}">${icon('i-cross', 16)}</button></div>`;
@@ -72,11 +82,16 @@ window.NSG = window.NSG || {};
   S.loading = (text) => `<div class="nsg-loading" role="status">${(document.getElementById('nsg-loader-tpl') || {}).innerHTML || ''}<p>${esc(text)}</p></div>`;
   S.pill = (status) => { const p = PILL[status] || PILL.EXPIRED; return `<span class="st st--${p[0]}">${icon(p[1], 14)}${esc(t.status[status] || status)}</span>`; };
   S.special = (b) => (b.isSpecialPrice ? `<span class="st st--special">${icon('i-star', 12)}${esc(t.special)}</span>` : '');
+  /** "Ravi · 1111"; imported guests and leads may have only an email, so either part can be blank */
+  S.who = (name, last4) => [name, last4].filter(Boolean).join(' · ') || '—';
+  S.mail = (email) => (email ? `<a href="mailto:${esc(email)}">${esc(email)}</a>` : '');
   S.dates = (b) => `${F.dayLabel(b.checkIn)} – ${F.dayLabel(b.checkOut)}`;
   S.when = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '');
   S.bar = (adv, total, ok) => { const pct = total ? Math.min(100, Math.round(adv / total * 100)) : 0; return `<div class="sf-bar${ok ? ' is-ok' : ''}" aria-hidden="true"><span style="width:${pct}%"></span></div>`; };
+  const PAID = ['CONFIRMED', 'COMPLETED']; // advance received is advancePaid; before that it is the agreed advance
+  const owes = (b) => PAID.includes(b.status) && b.remaining > 0; // a finished stay can still have money to collect
   S.money = (b) => {
-    const ok = b.status === 'CONFIRMED';
+    const ok = PAID.includes(b.status);
     const adv = ok ? b.advancePaid : b.advance;
     return `<div class="sf-money"><div><small>${esc(t.form.total)}</small><strong>${inr(b.total)}</strong></div><div><small>${esc(t.form.advance)}</small><strong>${inr(adv)}</strong></div><div><small>${esc(t.form.balance)}</small><strong>${inr(b.remaining !== undefined ? b.remaining : b.balance)}</strong></div></div>${S.bar(adv, b.total, ok)}`;
   };
@@ -97,14 +112,15 @@ window.NSG = window.NSG || {};
   // ---- data: bookings, blocks and day states for today-7 .. today+180 ----
   S.refresh = async function (silent) {
     const from = addDays(today(), -7), to = addDays(today(), 180);
-    const [l, c] = await Promise.all([api.staffList(from, to), api.staffCalendar(from, to)]);
+    const [l, c, ld] = await Promise.all([api.staffList(from, to), api.staffCalendar(from, to), api.staffLeads()]);
     if (!l.ok) {
       if (l.code !== 'AUTH' && !silent) S.banner(l.detail || l.error, () => S.refresh());
       return false;
     }
     st.data = { bookings: l.data.bookings, blocks: l.data.blocks, days: c.ok ? c.data.days : [] };
+    if (ld.ok) st.leads = ld.data.leads; // the Leads tile and screen; a failure here never blocks bookings
     st.loadedAt = Date.now();
-    if (['home', 'list', 'block'].includes(st.view)) render();
+    if (['home', 'list', 'block', 'leads'].includes(st.view)) render();
     return true;
   };
   S.dayState = (d) => { const row = st.data && st.data.days.find((x) => x.date === d); return row ? row.state : 'free'; };
@@ -118,6 +134,8 @@ window.NSG = window.NSG || {};
   };
   S.legend = () => `<p class="sf-legend">${['free', 'hold', 'pending', 'confirmed', 'blocked'].map((s) => `<span class="sf-day--${s}"><i></i>${esc(t.form.legend[s])}</span>`).join('')}</p>`;
   S.pkgLabel = (b) => b.packageName || t.eventNames[b.eventType] || b.eventType || '';
+  /** Open leads whose follow-up date is today or earlier (the amber Home tile) */
+  S.leadsDue = () => (st.leads || []).filter((l) => !['BOOKED', 'LOST'].includes(l.status) && l.followUpDate && l.followUpDate <= today()).length;
 
   // ---- top bar ----
   $('sf-refresh').addEventListener('click', async () => {
@@ -172,7 +190,7 @@ window.NSG = window.NSG || {};
     const back = st.afterAuth && st.afterAuth !== 'pin' ? st.afterAuth : 'home';
     st.afterAuth = '';
     S.go(back);
-    S.refresh(true);
+    S.refresh(); // not silent: with no data yet, a failure must say so and offer Retry
   }
 
   // ---- Home: today's tiles + three big actions ----
@@ -183,17 +201,20 @@ window.NSG = window.NSG || {};
       ['arriving', 'i-home', rows.filter((b) => b.checkIn === td && ACTIVE.includes(b.status)).length, 'ARRIVING'],
       ['awaiting', 'i-clock', rows.filter((b) => b.status === 'HOLD').length, 'HOLD'],
       ['toConfirm', 'i-hourglass', rows.filter((b) => b.status === 'PAYMENT_SUBMITTED').length, 'PAYMENT_SUBMITTED'],
-      ['balance', 'i-rupee', rows.filter((b) => b.status === 'CONFIRMED' && b.remaining > 0).length, 'BALANCE']
+      ['balance', 'i-rupee', rows.filter(owes).length, 'BALANCE']
     ];
+    const more = [['leadsToday', 'i-chat', st.leads ? S.leadsDue() : '…', 'leads'], ['importData', 'i-upload', '', 'import']];
     app.innerHTML = `<section class="sf-home">
       <p class="sf-updated">${esc(st.data ? S.updated() : t.home.loading)}</p>
-      <div class="sf-tiles">${tiles.map(([k, ic, n, f]) => `<button type="button" class="sf-tile sf-tile--${k}" data-status="${f}">${icon(ic, 22)}<strong>${st.data ? n : '…'}</strong><span>${esc(t.home[k])}</span></button>`).join('')}</div>
+      <div class="sf-tiles">${tiles.map(([k, ic, n, f]) => `<button type="button" class="sf-tile sf-tile--${k}" data-status="${f}">${icon(ic, 22)}<strong>${st.data ? n : '…'}</strong><span>${esc(t.home[k])}</span></button>`).join('')}
+        ${more.map(([k, ic, n, view]) => `<button type="button" class="sf-tile sf-tile--${k}" data-go="${view}">${icon(ic, 22)}${n === '' ? '' : `<strong>${n}</strong>`}<span>${esc(t.home[k])}</span></button>`).join('')}</div>
       <div class="sf-actions">
         <button type="button" class="btn btn-primary btn-lg" data-go="new">${icon('i-link')}${esc(t.home.newLink)}</button>
         <button type="button" class="btn btn-secondary btn-lg" data-go="block">${icon('i-lock')}${esc(t.home.block)}</button>
         <button type="button" class="btn btn-secondary btn-lg" data-go="list">${icon('i-calendar')}${esc(t.home.bookings)}</button>
+        <button type="button" class="btn btn-secondary btn-lg" data-go="guests">${icon('i-people')}${esc(t.home.guests)}</button>
       </div></section>`;
-    app.querySelectorAll('.sf-tile').forEach((b) => b.addEventListener('click', () => { st.filter = { status: b.getAttribute('data-status'), source: '' }; st.dayPick = ''; S.go('list'); }));
+    app.querySelectorAll('.sf-tile[data-status]').forEach((b) => b.addEventListener('click', () => { st.filter = { status: b.getAttribute('data-status'), source: '' }; st.dayPick = ''; S.go('list'); }));
     S.bindGo();
   }
 
@@ -201,7 +222,7 @@ window.NSG = window.NSG || {};
   const matches = (b) => {
     const f = st.filter;
     if (f.status === 'ARRIVING') return b.checkIn === today() && ACTIVE.includes(b.status);
-    if (f.status === 'BALANCE') return b.status === 'CONFIRMED' && b.remaining > 0;
+    if (f.status === 'BALANCE') return owes(b);
     if (f.status && b.status !== f.status) return false;
     return !f.source || b.source === f.source;
   };
@@ -218,9 +239,9 @@ window.NSG = window.NSG || {};
     return `<div class="sf-month"><div class="sf-month-nav"><button type="button" class="sf-iconbtn" data-nav="-1" aria-label="Previous month">${icon('i-back', 18)}</button><strong>${first.toLocaleString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })}</strong><button type="button" class="sf-iconbtn" data-nav="1" aria-label="Next month">${icon('i-next', 18)}</button></div><div class="sf-grid">${'SMTWTFS'.split('').map((w) => `<b>${w}</b>`).join('')}${cells}</div></div>`;
   }
   function row(b) {
-    const adv = b.status === 'CONFIRMED' ? b.advancePaid : b.advance;
+    const adv = PAID.includes(b.status) ? b.advancePaid : b.advance;
     return `<button type="button" class="sf-rowbtn sf-row--${(PILL[b.status] || PILL.EXPIRED)[0]}" data-id="${esc(b.bookingId)}">
-      <div class="sf-row-top">${S.pill(b.status)}<strong>${esc(b.firstName)} · ${esc(b.phoneLast4)}</strong>${S.special(b)}</div>
+      <div class="sf-row-top">${S.pill(b.status)}<strong>${esc(S.who(b.firstName, b.phoneLast4))}</strong>${S.special(b)}</div>
       <div class="sf-row-mid">${icon('i-calendar', 14)}${esc(S.dates(b))} · ${icon('i-people', 14)}${b.guests} · ${esc(S.pkgLabel(b))}</div>
       <div class="sf-row-money"><span>${inr(b.total)}</span><span>${esc(t.form.advance)} ${inr(adv)}</span><span>${esc(t.form.balance)} ${inr(b.remaining)}</span></div>
       <div class="sf-row-foot">${esc(t.source[b.source] || b.source)}${b.createdBy ? ' · ' + esc(fill(t.list.by, { name: b.createdBy })) : ''}</div></button>`;
@@ -234,8 +255,8 @@ window.NSG = window.NSG || {};
     app.innerHTML = `<section class="sf-list">
       <div class="sf-head"><button type="button" class="sf-back" data-go="home">${icon('i-back', 20)}${esc(t.nav.home)}</button><h2>${esc(t.list.title)}</h2><span class="sf-updated">${esc(S.updated())}</span></div>
       ${monthGrid(st.month)}${S.legend()}
-      <div class="chip-group sf-chips">${chip('status', '', t.list.all)}${['HOLD', 'PAYMENT_SUBMITTED', 'CONFIRMED', 'EXPIRED', 'CANCELLED'].map((s) => chip('status', s, t.status[s])).join('')}</div>
-      <div class="chip-group sf-chips">${chip('source', '', t.list.all)}${['web', 'link', 'walkin'].map((s) => chip('source', s, t.source[s])).join('')}</div>
+      <div class="chip-group sf-chips">${chip('status', '', t.list.all)}${['HOLD', 'PAYMENT_SUBMITTED', 'CONFIRMED', 'COMPLETED', 'EXPIRED', 'CANCELLED'].map((s) => chip('status', s, t.status[s])).join('')}</div>
+      <div class="chip-group sf-chips">${chip('source', '', t.list.all)}${['web', 'link', 'walkin', 'import'].map((s) => chip('source', s, t.source[s])).join('')}</div>
       ${st.dayPick ? `<p class="sf-daypick">${esc(S.holder(st.dayPick) || F.dayLabel(st.dayPick) + ': ' + t.status.free)} <button type="button" class="pay-link-btn" id="sf-clearday">${esc(t.list.all)}</button></p>` : ''}
       <div class="sf-rows">${Object.keys(groups).sort().map((d) => `<h3 class="sf-date">${esc(F.dayLabel(d))}</h3>${groups[d].map(row).join('')}`).join('') || `<p class="sf-empty">${esc(t.list.empty)}</p>`}</div>
     </section>`;
@@ -252,6 +273,8 @@ window.NSG = window.NSG || {};
     app.querySelectorAll('.sf-rowbtn').forEach((r) => r.addEventListener('click', () => openDetail(r.getAttribute('data-id'))));
   }
 
+  S.row = row;
+
   // ---- Booking detail sheet with context-aware actions ----
   async function openDetail(id) {
     const r = await S.call(() => api.staffBooking(id), () => openDetail(id));
@@ -264,18 +287,19 @@ window.NSG = window.NSG || {};
       PAYMENT_SUBMITTED: `<div class="sf-utr"><div><small>${esc(t.detail.utr)}</small><strong>${esc(b.utr || '—')}</strong></div><div><small>${esc(t.detail.expected)}</small><strong class="sf-big">${inr(b.advance)}</strong></div></div>
         <label class="form-label" for="sf-recv">${esc(t.detail.received)}</label><input class="form-input sf-amt" id="sf-recv" inputmode="numeric" value="${b.advance}">` + act('confirm', t.detail.confirm, 'btn-primary', 'i-check') + danger('reject', t.detail.reject) + act('edit', t.detail.edit, '', 'i-edit'),
       CONFIRMED: (b.remaining > 0 ? act('collect', t.detail.collect, 'btn-primary', 'i-rupee') : '') + (b.checkOut < today() ? act('review', rt.ask, '', 'i-star') : '') + (b.payUrl ? `<a class="btn btn-secondary btn-md" href="${esc(b.payUrl)}" target="_blank" rel="noopener">${icon('i-link', 18)}${esc(t.detail.viewGuest)}</a>` : '') + danger('cancel', t.detail.cancel),
+      COMPLETED: (b.remaining > 0 ? act('collect', t.detail.collect, 'btn-primary', 'i-rupee') : '') + (b.phone ? act('review', rt.ask, '', 'i-star') : ''),
       EXPIRED: act('extend6', t.detail.extend6, 'btn-primary', 'i-clock') + act('extend24', t.detail.extend24, '', 'i-clock') + act('newsame', t.detail.newSame, '', 'i-link')
     };
     const kv = (ic, html) => `<p class="sf-kv">${icon(ic, 16)}<span>${html}</span></p>`;
     S.sheet(`<div class="sf-detail">
       <div class="sf-row-top">${S.pill(b.status)}${S.special(b)}<span class="st st--closed">${esc(t.source[b.source] || b.source)}</span></div>
       <h2>${esc(b.name)}</h2>
-      ${kv('i-phone', `<a href="tel:${esc(b.phone)}">${esc(b.phone)}</a> · <a href="https://wa.me/91${esc(b.phone)}" target="_blank" rel="noopener">WhatsApp</a>`)}
+      ${b.phone ? kv('i-phone', `<a href="tel:${esc(b.phone)}">${esc(b.phone)}</a> · <a href="https://wa.me/91${esc(b.phone)}" target="_blank" rel="noopener">WhatsApp</a>`) : b.email ? kv('i-chat', S.mail(b.email)) : ''}
       ${kv('i-calendar', `${esc(S.dates(b))} · ${esc(b.nights === 1 ? t.form.nightsOne : fill(t.form.nightsMany, { n: b.nights }))} · ${esc(fill(t.form.guestsN, { n: b.guests }))}`)}
       ${kv('i-home', esc(S.pkgLabel(b)))}
       ${b.addons.length ? `<div class="pay-chips">${b.addons.map((a) => `<span class="chip">${esc(a.name)} × ${a.qty}</span>`).join('')}</div>` : ''}
       ${S.money(b)}
-      ${b.status === 'CONFIRMED' ? kv('i-rupee', `${esc(t.detail.balancePaid)} <strong>${inr(b.balancePaid)}</strong>${b.balanceMethod ? ' · ' + esc(t.detail[b.balanceMethod] || b.balanceMethod) : ''} · ${esc(t.detail.remaining)} <strong>${inr(b.remaining)}</strong>`) : ''}
+      ${PAID.includes(b.status) ? kv('i-rupee', `${esc(t.detail.balancePaid)} <strong>${inr(b.balancePaid)}</strong>${b.balanceMethod ? ' · ' + esc(t.detail[b.balanceMethod] || b.balanceMethod) : ''} · ${esc(t.detail.remaining)} <strong>${inr(b.remaining)}</strong>`) : ''}
       ${b.status === 'HOLD' && b.holdExpiresAt ? kv('i-clock', esc(fill(t.detail.holdTill, { time: S.when(b.holdExpiresAt) }))) : ''}
       ${b.priceNote ? kv('i-star', `<small>${esc(t.detail.priceNote)}:</small> ${esc(b.priceNote)}`) : ''}
       ${b.staffNote ? kv('i-edit', `<small>${esc(t.detail.staffNote)}:</small> ${esc(b.staffNote)}`) : ''}
@@ -284,6 +308,7 @@ window.NSG = window.NSG || {};
       <div class="sf-detail-acts">${acts[b.status] || ''}</div>
     </div>`, (host) => host.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', () => action(el.getAttribute('data-act'), b, host))));
   }
+  S.openDetail = openDetail;
   async function action(a, b, host) {
     const vars = { name: b.firstName, dates: S.dates(b) };
     const reopen = () => openDetail(b.bookingId);
@@ -307,8 +332,9 @@ window.NSG = window.NSG || {};
       const r = await S.call(() => api.staffExtendHold(b.bookingId, n));
       if (r.ok) done(fill(r.data.revived ? t.detail.revived : t.detail.extended, { time: S.when(r.data.holdExpiresAt) }));
     } else if (a === 'cancel') {
-      if (!(await S.confirm(fill(t.detail.confirmCancel, vars), t.detail.cancel))) return reopen();
-      const r = await S.call(() => api.staffCancel(b.bookingId, ''));
+      const reason = await S.confirmReason(fill(t.detail.confirmCancel, vars), t.detail.cancelReason, t.detail.cancel);
+      if (!reason) return reopen();
+      const r = await S.call(() => api.staffCancel(b.bookingId, reason));
       if (r.ok) done(t.detail.cancelled);
     } else if (a === 'reject') {
       if (!(await S.confirm(fill(t.detail.confirmReject, Object.assign({ amount: inr(b.advance) }, vars)), t.detail.reject))) return reopen();
@@ -397,8 +423,9 @@ window.NSG = window.NSG || {};
 
   (async function boot() {
     if (api.getStaffToken()) {
+      app.innerHTML = S.loading(t.home.loading); // Apps Script can take seconds to answer; never leave the page blank
       const r = await api.staffMe();
-      if (r.ok) { st.me = r.data.name; S.go('home'); S.refresh(true); return; }
+      if (r.ok) { st.me = r.data.name; S.go('home'); S.refresh(); return; }
     }
     S.go('pin');
   })();

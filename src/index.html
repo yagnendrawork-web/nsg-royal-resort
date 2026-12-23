@@ -209,7 +209,7 @@
               <button type="button" class="vf-btn vf-play" aria-label="{{copy.videos.playLabel}}" data-label-play="{{copy.videos.playLabel}}" data-label-pause="{{copy.videos.pause}}"></button>
               <button type="button" class="vf-btn vf-mute" aria-label="{{copy.videos.mute}}" data-label-unmute="{{copy.videos.mute}}" data-label-mute="{{copy.videos.unmute}}"></button>
             </div>
-            <figcaption class="vf-caption">{{.title}}</figcaption>
+            <figcaption class="vf-caption" data-optional>{{.title}}</figcaption>
           </figure><!--/each-->
                     <div class="video-grid">
             <!--each:gallery.homeVideos--><button type="button" class="video-card reveal" data-yt-id="{{.ytId}}" data-title="{{.title}}" aria-label="{{copy.videos.play}}: {{.title}}"><span class="video-thumb-wrap">{{.thumbHtml}}<span class="video-play" aria-hidden="true"></span></span><span class="video-meta"><span class="video-title">{{.title}}</span><span class="video-desc">{{.description}}</span></span></button><!--/each-->
@@ -261,7 +261,7 @@
             <p class="location-address">
               {{home.location.address}}
             </p>
-            <p class="text-muted" style="font-size: 0.9375rem;">
+            <p class="text-muted" style="font-size: 0.9375rem;" data-optional>
               {{copy.home.convenientlyPositionedAlongThe}}
             </p>
             <div>

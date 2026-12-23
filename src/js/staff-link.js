@@ -1,6 +1,8 @@
 /* NSG ROYAL RESORT — staff-link.js: the staff app's "New booking link" wizard (one screen, sections unlock
    in order, live Total / Advance / Balance bar), the check screen (staffQuote warnings; create or save with a
-   requestId reused on retry) and the result screen (WhatsApp, copy). Also edits a pay-link booking. */
+   requestId reused on retry) and the result screen (WhatsApp, copy). Also edits a pay-link booking, and with
+   "Already booked" saves a past or walk-in booking with no pay link (staffAddPastBooking). Opened from a lead
+   (staffLeadConvert values), the link sends leadId so the server marks the lead booked. */
 window.NSG = window.NSG || {};
 (function () {
   'use strict';
@@ -13,7 +15,8 @@ window.NSG = window.NSG || {};
   const HOLD = [6, 12, 24, 48];
   const QUICK = [8, 10, 12, 15, 20, 25];
   let info = null, foods = [], quoteTimer = 0, lookupTimer = 0;
-  const blank = () => ({ phone: '', name: '', lookup: null, type: 'stay', pkg: '', ev: '', checkIn: '', checkOut: '', guests: 0, addons: {}, special: false, specialTotal: '', advance: '', advanceLocked: false, noAdvance: false, note: '', hold: 24, quote: null, quoteErr: '', editId: '', requestId: '' });
+  const blank = () => ({ phone: '', name: '', lookup: null, type: 'stay', pkg: '', ev: '', checkIn: '', checkOut: '', guests: 0, addons: {}, special: false, specialTotal: '', advance: '', advanceLocked: false, noAdvance: false, note: '', hold: 24, quote: null, quoteErr: '', editId: '', requestId: '',
+    past: false, total: '', advPaid: '', balPaid: '', leadId: '', leadName: '', leadPref: '' });
   let f = S.form || (S.form = blank());
 
   async function ensureData() {
@@ -44,16 +47,25 @@ window.NSG = window.NSG || {};
     return p;
   }
   // Sections unlock in order: a section opens once every section before it is valid
+  // "Already booked" mode: amounts typed as paid; upcoming nights must be free (past nights are history)
+  const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+  const pastNum = (v) => Math.round(Number(v) || 0);
+  const pastPaid = () => pastNum(f.advPaid) + pastNum(f.balPaid);
+  const pastClash = () => {
+    if (!isDate(f.checkIn) || !isDate(f.checkOut)) return '';
+    for (let d = f.checkIn < F.today() ? F.today() : f.checkIn; d < f.checkOut; d = F.addDays(d, 1)) { const who = S.holder(d); if (who) return who; }
+    return '';
+  };
   const ready = {
     phone: () => /^\d{10}$/.test(F.cleanPhone(f.phone)) && !!f.name.trim(),
     type: () => (isEvent() ? !!f.ev : !!f.pkg),
-    dates: () => !!(f.checkIn && f.checkOut),
+    dates: () => (f.past ? isDate(f.checkIn) && isDate(f.checkOut) && f.checkOut > f.checkIn && !pastClash() : !!(f.checkIn && f.checkOut)),
     guests: () => f.guests > 0,
     food: () => true,
-    price: () => (finalTotal() || 0) > 0 && !f.quoteErr,
-    advance: () => advOk(),
+    price: () => (f.past ? pastNum(f.total) > 0 : (finalTotal() || 0) > 0 && !f.quoteErr),
+    advance: () => (f.past ? pastPaid() <= pastNum(f.total) : advOk()),
     hold: () => true,
-    note: () => !f.noAdvance || !!f.note.trim()
+    note: () => f.past || !f.noAdvance || !!f.note.trim()
   };
   const ORDER = Object.keys(ready);
   const unlocked = (sec) => ORDER.slice(0, ORDER.indexOf(sec)).every((s) => ready[s]());
@@ -61,7 +73,7 @@ window.NSG = window.NSG || {};
 
   function fetchQuote() {
     clearTimeout(quoteTimer);
-    if (!ready.type() || !ready.dates() || !ready.guests()) { f.quote = null; f.quoteErr = ''; return paint(); }
+    if (f.past || !ready.type() || !ready.dates() || !ready.guests()) { f.quote = null; f.quoteErr = ''; return paint(); }
     quoteTimer = setTimeout(async () => {
       const r = await api.staffQuote(payload());
       if (r.code === 'AUTH') return; // the nsg:staff-auth listener shows the PIN screen and returns here
@@ -81,8 +93,19 @@ window.NSG = window.NSG || {};
   // ---- the form ----
   async function view() {
     if (st.fresh) { f = S.form = blank(); st.fresh = false; }
+    if (st.fromLead || st.prefill) {
+      const l = st.fromLead, pre = st.prefill || {};
+      st.fromLead = st.prefill = null;
+      const both = l && l.checkIn && l.checkOut && l.checkIn >= F.today(); // a stay without a check-out only shows the date as a hint
+      f = S.form = Object.assign(blank(), l ? {
+        phone: l.phone || '', name: l.name || '', type: l.bookingType === 'event' ? 'event' : 'stay', pkg: l.package || '', ev: l.eventType || '',
+        checkIn: both ? l.checkIn : '', checkOut: both ? l.checkOut : '', guests: Number(l.guests) || 0, note: l.note || '',
+        leadId: l.leadId, leadName: l.leadName || l.name, leadPref: l.preferredDate || l.checkIn || ''
+      } : { phone: pre.phone || '', name: pre.name || '' });
+    }
     app().innerHTML = S.loading(t.home.loading);
     await ensureData();
+    if (f.phone && !f.lookup && /^\d{10}$/.test(F.cleanPhone(f.phone))) lookup();
     if (st.editFrom || st.copyFrom) {
       const src = st.editFrom || st.copyFrom;
       const edit = !!st.editFrom;
@@ -102,25 +125,38 @@ window.NSG = window.NSG || {};
   const sec = (id, title, inner) => `<section class="sf-sec" data-sec="${id}"><h3>${esc(title)}</h3>${inner}</section>`;
   function draw() {
     const edit = !!f.editId;
-    app().innerHTML = `<div class="sf-form">
-      <div class="sf-head"><button type="button" class="sf-back" data-go="home">${icon('i-back', 20)}${esc(t.nav.home)}</button><h2>${esc(edit ? t.form.editTitle : t.form.title)}</h2></div>
-      ${sec('phone', t.form.phone, `<input class="form-input" id="f-phone" inputmode="numeric" autocomplete="off" value="${esc(f.phone)}"${edit ? ' readonly' : ''} placeholder="${esc(t.form.phoneHint)}"><p class="sf-lookup" id="f-lookup"></p><label class="form-label" for="f-name">${esc(t.form.name)}</label><input class="form-input" id="f-name" value="${esc(f.name)}">`)}
-      ${sec('type', t.form.type, `<div class="sf-toggle" role="group">${['stay', 'event'].map((k) => `<button type="button" class="sf-tbtn${f.type === k ? ' is-on' : ''}" data-type="${k}"${edit ? ' disabled' : ''}>${icon(k === 'stay' ? 'i-home' : 'i-star', 18)}${esc(t.form[k])}</button>`).join('')}</div><div id="f-choice"></div>`)}
-      ${sec('dates', isEvent() ? t.form.eventDate : t.form.dates, `<p class="sf-hint">${esc(t.form.datesHint)}</p><div class="staff-cal" id="f-cal"></div>${S.legend()}<p class="sf-picked" id="f-dates"></p>`)}
-      ${sec('guests', t.form.guests, `<div class="chip-group" id="f-quick"></div><div class="sf-stepper"><button type="button" class="sf-step" data-g="-1" aria-label="−">−</button><input class="form-input" id="f-guests" inputmode="numeric" value="${f.guests || ''}"><button type="button" class="sf-step" data-g="1" aria-label="+">+</button><span class="sf-hint" id="f-gmax"></span></div>`)}
+    const past = f.past && !edit;
+    const lead = f.leadId ? `<p class="sf-lead-tag"><span class="st st--pending">${icon('i-chat', 12)}${esc(fill(t.form.fromLead, { name: f.leadName }))}</span></p>` : '';
+    const pastBox = edit ? '' : `<div class="sf-pastbox"><label class="sf-switch"><input type="checkbox" id="f-past"${past ? ' checked' : ''}><span>${esc(t.form.pastToggle)}</span></label>${past ? `<p class="sf-hint">${esc(t.form.pastHint)}</p>` : ''}</div>`;
+    const pref = f.leadPref && !isEvent() ? `<p class="sf-hint">${icon('i-chat', 14)} ${esc(t.leads.preferredDate)}: ${esc(F.dayLabel(f.leadPref))}</p>` : '';
+    const datesSec = past
+      ? sec('dates', isEvent() ? t.form.eventDate : t.form.dates, `<p class="sf-hint">${esc(t.form.pastDates)}</p><div class="sf-dateins"><label class="form-label">${esc(isEvent() ? t.form.eventDate : t.form.checkIn)}<input type="date" class="form-input" id="f-ci" value="${esc(f.checkIn)}"></label>${isEvent() ? '' : `<label class="form-label">${esc(t.form.checkOut)}<input type="date" class="form-input" id="f-co" value="${esc(f.checkOut)}"></label>`}</div>${pref}<div class="staff-cal" id="f-cal"></div>${S.legend()}<p class="sf-picked" id="f-dates"></p>`)
+      : sec('dates', isEvent() ? t.form.eventDate : t.form.dates, `<p class="sf-hint">${esc(t.form.datesHint)}</p>${pref}<div class="staff-cal" id="f-cal"></div>${S.legend()}<p class="sf-picked" id="f-dates"></p>`);
+    const body = past ? `
+      ${sec('price', t.form.pastTotal, `<input class="form-input sf-amt" id="f-ptotal" inputmode="numeric" value="${esc(f.total)}" aria-label="${esc(t.form.pastTotal)}">`)}
+      ${sec('advance', t.form.advance, `<label class="form-label" for="f-padv">${esc(t.form.advancePaid)}</label><input class="form-input sf-amt" id="f-padv" inputmode="numeric" value="${esc(f.advPaid)}"><label class="form-label" for="f-pbal">${esc(t.form.balancePaid)}</label><input class="form-input sf-amt" id="f-pbal" inputmode="numeric" value="${esc(f.balPaid)}"><p class="sf-hint sf-err" id="f-ahint"></p><div id="f-abar"></div>`)}
+      ${sec('note', t.form.note, `<textarea class="form-textarea" id="f-note" rows="2" placeholder="${esc(t.form.noteHint)}">${esc(f.note)}</textarea>`)}` : `
       ${sec('food', t.form.food, `<div class="sf-foods" id="f-foods"></div>`)}
       ${sec('price', t.form.price, `<p class="sf-std" id="f-std"></p>${isEvent() ? `<p class="sf-hint">${esc(t.form.eventSpecialHint)}</p>` : `<label class="sf-switch"><input type="checkbox" id="f-special"${f.special ? ' checked' : ''}><span>${esc(t.form.specialToggle)}</span></label>`}<div id="f-special-box"${isEvent() || f.special ? '' : ' hidden'}><label class="form-label" for="f-stotal">${esc(t.form.specialField)}</label><input class="form-input sf-amt" id="f-stotal" inputmode="numeric" value="${esc(f.specialTotal)}"><span class="st st--special" id="f-diff" hidden></span></div>`)}
       ${sec('advance', t.form.advance, `<div class="chip-group" id="f-achips"></div><label class="form-label" for="f-adv">${esc(t.form.custom)}</label><input class="form-input sf-amt" id="f-adv" inputmode="numeric" value="${esc(f.advance)}"${f.advanceLocked ? ' readonly' : ''}><p class="sf-hint sf-err" id="f-ahint"></p><div id="f-abar"></div>${edit ? '' : `<label class="sf-switch"><input type="checkbox" id="f-noadv"${f.noAdvance ? ' checked' : ''}><span>${esc(t.form.noAdvance)}</span></label>`}`)}
       ${edit ? '' : sec('hold', t.form.hold, `<div class="chip-group" id="f-hold">${HOLD.map((h) => `<button type="button" class="chip${f.hold === h ? ' is-active' : ''}" data-h="${h}" aria-pressed="${f.hold === h}">${esc(fill(t.form.hours, { n: h }))}</button>`).join('')}</div>`)}
-      ${sec('note', f.noAdvance ? t.form.noAdvanceNote : t.form.note, `<textarea class="form-textarea" id="f-note" rows="2" placeholder="${esc(t.form.noteHint)}">${esc(f.note)}</textarea>`)}
+      ${sec('note', f.noAdvance ? t.form.noAdvanceNote : t.form.note, `<textarea class="form-textarea" id="f-note" rows="2" placeholder="${esc(t.form.noteHint)}">${esc(f.note)}</textarea>`)}`;
+    app().innerHTML = `<div class="sf-form">
+      <div class="sf-head"><button type="button" class="sf-back" data-go="home">${icon('i-back', 20)}${esc(t.nav.home)}</button><h2>${esc(edit ? t.form.editTitle : t.form.title)}</h2></div>
+      ${lead}${pastBox}
+      ${sec('phone', t.form.phone, `<input class="form-input" id="f-phone" inputmode="numeric" autocomplete="off" value="${esc(f.phone)}"${edit ? ' readonly' : ''} placeholder="${esc(t.form.phoneHint)}"><p class="sf-lookup" id="f-lookup"></p><label class="form-label" for="f-name">${esc(t.form.name)}</label><input class="form-input" id="f-name" value="${esc(f.name)}">`)}
+      ${sec('type', t.form.type, `<div class="sf-toggle" role="group">${['stay', 'event'].map((k) => `<button type="button" class="sf-tbtn${f.type === k ? ' is-on' : ''}" data-type="${k}"${edit ? ' disabled' : ''}>${icon(k === 'stay' ? 'i-home' : 'i-star', 18)}${esc(t.form[k])}</button>`).join('')}</div><div id="f-choice"></div>`)}
+      ${datesSec}
+      ${sec('guests', t.form.guests, `<div class="chip-group" id="f-quick"></div><div class="sf-stepper"><button type="button" class="sf-step" data-g="-1" aria-label="−">−</button><input class="form-input" id="f-guests" inputmode="numeric" value="${f.guests || ''}"><button type="button" class="sf-step" data-g="1" aria-label="+">+</button><span class="sf-hint" id="f-gmax"></span></div>`)}
+      ${body}
     </div>
-    <div class="sf-sticky"><div class="sf-money"><div><small>${esc(t.form.total)}</small><strong id="f-total">—</strong></div><div><small>${esc(t.form.advance)}</small><strong id="f-adv-out">—</strong></div><div><small>${esc(t.form.balance)}</small><strong id="f-bal">—</strong></div></div><button type="button" class="btn btn-primary btn-lg" id="f-check" disabled>${esc(t.form.check)}${icon('i-next', 18)}</button></div>`;
+    <div class="sf-sticky"><div class="sf-money"><div><small>${esc(t.form.total)}</small><strong id="f-total">—</strong></div><div><small>${esc(past ? t.form.paidShort : t.form.advance)}</small><strong id="f-adv-out">—</strong></div><div><small>${esc(t.form.balance)}</small><strong id="f-bal">—</strong></div></div><button type="button" class="btn btn-primary btn-lg" id="f-check" disabled>${esc(past ? t.form.pastSave : t.form.check)}${icon(past ? 'i-check' : 'i-next', 18)}</button></div>`;
     S.bindGo();
     bind();
     drawChoice();
     drawCal();
     drawQuick();
-    drawFoods();
+    if (!past) drawFoods();
     paint();
   }
   function bind() {
@@ -147,7 +183,20 @@ window.NSG = window.NSG || {};
       f.hold = Number(c.getAttribute('data-h'));
       app().querySelectorAll('#f-hold .chip').forEach((x) => { const on2 = x === c; x.classList.toggle('is-active', on2); x.setAttribute('aria-pressed', on2); });
     }));
-    on('f-check', 'click', () => S.go('check'));
+    on('f-check', 'click', () => (f.past && !f.editId ? savePast() : S.go('check')));
+    on('f-past', 'change', (e) => {
+      f.past = e.target.checked;
+      f.quote = null; f.quoteErr = '';
+      // a link needs upcoming dates; past dates picked in "Already booked" mode are cleared when switching back
+      if (!f.past && f.checkIn && f.checkIn < F.today()) f.checkIn = f.checkOut = '';
+      draw(); fetchQuote();
+    });
+    on('f-ci', 'change', (e) => { f.checkIn = e.target.value; if (isEvent()) f.checkOut = f.checkIn ? F.addDays(f.checkIn, 1) : ''; drawCal(); paint(); });
+    on('f-co', 'change', (e) => { f.checkOut = e.target.value; drawCal(); paint(); });
+    const digits = (key) => (e) => { f[key] = e.target.value.replace(/\D/g, ''); if (e.target.value !== f[key]) e.target.value = f[key]; paint(); };
+    on('f-ptotal', 'input', digits('total'));
+    on('f-padv', 'input', digits('advPaid'));
+    on('f-pbal', 'input', digits('balPaid'));
   }
   function setGuests(v) {
     f.guests = Math.max(0, Math.min(maxGuests(), Math.round(Number(v)) || 0));
@@ -172,12 +221,20 @@ window.NSG = window.NSG || {};
     const own = new Set();
     if (f.editId && f.checkIn && f.checkOut) for (let d = f.checkIn; d < f.checkOut; d = F.addDays(d, 1)) own.add(d);
     const blocked = (st.data ? st.data.days : []).filter((d) => d.state !== 'free' && !own.has(d.date)).map((d) => d.date);
+    // "Already booked" mode types past dates in the inputs; the calendar (today onwards) shows only an upcoming range
+    const upcoming = !f.past || (f.checkIn && f.checkIn >= F.today());
     new window.NSG.Calendar($('f-cal'), {
-      mode: isEvent() ? 'single' : 'range', legend: false, months: 1, blockedDates: blocked, checkIn: f.checkIn || null, checkOut: f.checkOut || null,
+      mode: isEvent() ? 'single' : 'range', legend: false, months: 1, blockedDates: blocked, checkIn: upcoming && f.checkIn || null, checkOut: upcoming && f.checkOut || null,
       dayClass: (d) => 'sf-cal-' + (own.has(d) ? 'free' : S.dayState(d)),
       onBlockedClick: (d) => S.toast(S.holder(d) || `${F.dayLabel(d)}: ${t.status.free}`),
       onError: (m) => { if (m) S.toast(m); },
-      onSelect: (r) => { f.checkIn = r.checkIn; f.checkOut = r.checkOut; fetchQuote(); }
+      onSelect: (r) => {
+        f.checkIn = r.checkIn; f.checkOut = r.checkOut;
+        const ci = $('f-ci'), co = $('f-co');
+        if (ci) ci.value = f.checkIn || '';
+        if (co) co.value = f.checkOut || '';
+        fetchQuote();
+      }
     });
   }
   function drawQuick() {
@@ -220,7 +277,8 @@ window.NSG = window.NSG || {};
     const lk = $('f-lookup');
     if (lk) lk.innerHTML = !f.lookup ? '' : f.lookup.found ? `<span class="st st--confirmed">${icon('i-people', 12)}${esc(fill(t.form.lookup, { name: f.lookup.name, visits: f.lookup.visits }))}</span>` : `<span class="st st--closed">${esc(t.form.newGuest)}</span>`;
     const dt = $('f-dates');
-    if (dt) dt.textContent = f.checkIn && f.checkOut ? `${F.dayLabel(f.checkIn)} – ${F.dayLabel(f.checkOut)} · ${nightsText(F.nights(f.checkIn, f.checkOut))}` : '';
+    if (dt) dt.textContent = f.checkIn && f.checkOut && f.checkOut > f.checkIn ? `${F.dayLabel(f.checkIn)} – ${F.dayLabel(f.checkOut)} ${f.checkIn.slice(0, 4)} · ${nightsText(F.nights(f.checkIn, f.checkOut))}` : '';
+    if (f.past && !f.editId) return paintPast();
     const std = $('f-std');
     if (std) std.innerHTML = f.quoteErr ? `<span class="sf-err">${esc(f.quoteErr)}</span>` : isEvent() ? esc(t.form.eventTotalRequired) : standard() !== null ? esc(fill(t.form.standard, { amount: inr(standard()) })) : ready.dates() && ready.guests() ? '…' : '—';
     const diff = $('f-diff');
@@ -240,6 +298,48 @@ window.NSG = window.NSG || {};
     $('f-adv-out').textContent = tot ? inr(advance()) : '—';
     $('f-bal').textContent = tot ? inr(balance()) : '—';
     $('f-check').disabled = !allReady();
+  }
+
+  /** "Already booked" mode: clash message, paid-vs-total check and the sticky totals (no quote involved) */
+  function paintPast() {
+    const dt = $('f-dates');
+    const clash = pastClash();
+    if (dt && clash) dt.innerHTML = `<span class="sf-err">${esc(fill(t.form.pastTaken, { who: clash }))}</span>`;
+    const tot = pastNum(f.total), paid = pastPaid();
+    $('f-ahint').textContent = tot && paid > tot ? t.form.pastPaidTooMuch : '';
+    $('f-abar').innerHTML = tot ? S.bar(paid, tot, paid >= tot) : '';
+    $('f-total').textContent = tot ? inr(tot) : '—';
+    $('f-adv-out').textContent = tot ? inr(paid) : '—';
+    $('f-bal').textContent = tot ? inr(Math.max(0, tot - paid)) : '—';
+    $('f-check').disabled = !allReady();
+  }
+  /** Saves a confirmed booking with no pay link; a repeat after a lost reply is refused by the server as a duplicate */
+  async function savePast() {
+    const btn = $('f-check');
+    if (!allReady() || btn.disabled) return;
+    const dates = `${F.dayLabel(f.checkIn)} – ${F.dayLabel(f.checkOut)} ${f.checkIn.slice(0, 4)}`;
+    if (!(await S.confirm(fill(t.form.pastConfirm, { name: f.name.trim(), dates: dates, total: inr(pastNum(f.total)), paid: inr(pastPaid()) }), t.form.pastSave))) return;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="sf-spin"></span>${esc(t.form.pastSaving)}`;
+    // The server sets CONFIRMED (check-out today or later) or COMPLETED (past) from "confirmed"
+    const p = { name: f.name.trim(), phone: f.phone, bookingType: f.type, checkIn: f.checkIn, checkOut: f.checkOut, guests: f.guests, totalAmount: pastNum(f.total), advancePaid: pastNum(f.advPaid), balancePaid: pastNum(f.balPaid), status: 'confirmed', notes: f.note };
+    if (isEvent()) p.eventType = f.ev; else p.package = f.pkg;
+    const r = await S.call(() => api.staffAddPastBooking(p, f.leadId), savePast);
+    if (!r.ok) {
+      if (st.view === 'new' && $('f-check')) { btn.innerHTML = esc(t.form.pastSave) + icon('i-check', 18); paintPast(); }
+      return;
+    }
+    if (f.leadId && !r.data.leadDone) await linkLead();
+    else if (f.leadId) S.toast(r.data.warnings[0] || t.leads.linked);
+    st.result = { past: true, name: f.name.trim(), dates: dates, total: pastNum(f.total), paid: pastPaid(), bookingId: r.data.booking.bookingId };
+    f = S.form = blank();
+    S.refresh(true);
+    S.go('result');
+  }
+  /** Older server without leadId on staffAddPastBooking: mark the lead booked here (the booking stands either way) */
+  async function linkLead() {
+    const r = await S.call(() => api.staffLeadSave(f.leadId, { status: 'booked' }));
+    if (r.ok) S.toast(t.leads.linked);
   }
 
   // ---- check screen: server quote + warnings, then create / save ----
@@ -279,11 +379,12 @@ window.NSG = window.NSG || {};
     const p = payload();
     const r = await S.call(() => (edit
       ? api.staffUpdateLink(f.editId, { name: f.name.trim(), guests: p.guests, checkIn: p.checkIn, checkOut: p.checkOut, package: p.package, eventType: p.eventType, addons: p.addons, specialTotal: p.specialTotal === undefined ? '' : p.specialTotal, advance: f.advanceLocked ? undefined : p.advance, note: f.note })
-      : api.staffCreateLink(Object.assign(p, { requestId: f.requestId, name: f.name.trim(), phone: f.phone, holdHours: f.hold, note: f.note, confirmWithoutAdvance: f.noAdvance || undefined }))), create);
+      : api.staffCreateLink(Object.assign(p, { requestId: f.requestId, name: f.name.trim(), phone: f.phone, holdHours: f.hold, note: f.note, confirmWithoutAdvance: f.noAdvance || undefined, leadId: f.leadId || undefined }))), create);
     if (!r.ok) {
       if (st.view === 'check') { btn.disabled = false; btn.textContent = edit ? t.check.saveChanges : t.check.create; }
       return;
     }
+    if (f.leadId && !edit) S.toast(t.leads.linked);
     st.result = Object.assign({ edit: edit, name: f.name.trim() }, r.data);
     f = S.form = blank();
     S.refresh(true);
@@ -294,6 +395,19 @@ window.NSG = window.NSG || {};
   function result() {
     const r = st.result;
     if (!r) return S.go('home');
+    if (r.past) {
+      app().innerHTML = `<div class="sf-result">
+        <span class="pay-state-icon sf-ok">${icon('i-check', 36)}</span>
+        <h2>${esc(t.form.pastSaved)}</h2>
+        <p class="sf-kv"><span>${esc(r.name)} · ${esc(r.dates)} · ${inr(r.total)} · ${esc(t.form.paidShort)} ${inr(r.paid)}</span></p>
+        <p class="sf-muted">${esc(r.bookingId)}</p>
+        <button type="button" class="btn btn-primary btn-lg" id="r-open">${icon('i-calendar')}${esc(t.home.bookings)}</button>
+        <div class="sf-row2"><button type="button" class="btn btn-ghost btn-md" id="r-another">${esc(t.form.pastAnother)}</button><button type="button" class="btn btn-ghost btn-md" data-go="home">${esc(t.result.home)}</button></div></div>`;
+      S.bindGo();
+      $('r-open').addEventListener('click', () => S.openDetail(r.bookingId));
+      $('r-another').addEventListener('click', () => { S.form = null; f = S.form = Object.assign(blank(), { past: true }); S.go('new'); });
+      return;
+    }
     app().innerHTML = `<div class="sf-result">
       <span class="pay-state-icon sf-ok">${icon('i-check', 36)}</span>
       <h2>${esc(r.edit ? t.result.updated : t.result.title)}</h2>

@@ -283,6 +283,23 @@ function processTemplate(content, siteData, configData, slotsRegistry, imgAssets
 }
 
 /**
+ * Blanks every text that still holds a [TBD: ...] (in memory only; site.json keeps it as the to-do list),
+ * so visitors never see one. Lines marked data-optional are then left out of the page by dropEmptyOptional;
+ * filling in the value in site.json brings the line back.
+ */
+function hidePlaceholders(v) {
+  if (typeof v === 'string') return v.includes('[TBD') ? '' : v;
+  if (Array.isArray(v)) return v.map(hidePlaceholders);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, hidePlaceholders(x)]));
+  return v;
+}
+
+/** Removes <li|p|span|figcaption ... data-optional ...> elements that ended up empty */
+function dropEmptyOptional(html) {
+  return html.replace(/[ \t]*<(li|p|span|figcaption)\b[^>]*\sdata-optional(?=[\s>])[^>]*>\s*<\/\1>(?:[ \t]*\r?\n)?/g, '');
+}
+
+/**
  * In-memory data the templates need but site.json should not store (never written back):
  * - gallery.videoItems / gallery.homeVideos: valid YouTube videos with ytId and thumbnail markup
  * - dining.menuSections / menuSoonBlock / photoSlots: real dishes and food photos only
@@ -611,7 +628,7 @@ function build() {
   }
 
   const configData = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  const siteData = JSON.parse(fs.readFileSync(sitePath, 'utf8'));
+  const siteData = hidePlaceholders(JSON.parse(fs.readFileSync(sitePath, 'utf8')));
   const slotsRegistry = fs.existsSync(slotsPath) ? JSON.parse(fs.readFileSync(slotsPath, 'utf8')) : {};
 
   // Ensure vendor/qrcode.js is copied from node_modules if present
@@ -700,7 +717,7 @@ window.NSG.UI = ${JSON.stringify(siteData.ui || {}, null, 2)};
     if (isProd && DEV_PAGE.test(file)) continue;
 
     const templateContent = fs.readFileSync(path.join(srcDir, file), 'utf8');
-    const processed = processTemplate(templateContent, siteData, configData, slotsRegistry, imgAssetsDir, file);
+    const processed = dropEmptyOptional(processTemplate(templateContent, siteData, configData, slotsRegistry, imgAssetsDir, file));
     fs.writeFileSync(path.join(distDir, file), processed, 'utf8');
     emittedPages.push(file);
   }

@@ -123,7 +123,7 @@ window.NSG = window.NSG || {};
     if (!show) return;
     const msg = encodeURIComponent(whatsappText(sum, t));
     const waHref = wa ? `${wa}?text=${msg}` : 'contact.html';
-    const notice = String(t.notice || '').indexOf('[TBD') === -1 ? `<p class="fp-note">${esc(t.notice)}</p>` : '';
+    const notice = t.notice ? `<p class="fp-note">${esc(t.notice)}</p>` : '';
     bar.innerHTML = `<h3 class="fp-sum-title">${esc(t.summaryTitle)}</h3>
       <ul class="fp-sum-lines">${sum.lines.map((l) => `<li><span>${esc(l.name)}</span><span>${esc(l.text)}</span></li>`).join('')}</ul>
       <p class="fp-sum-total"><span>${esc(t.total)}</span><strong>${inr(sum.total)}</strong></p>

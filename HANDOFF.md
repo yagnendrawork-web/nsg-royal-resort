@@ -17,7 +17,7 @@ Read this before changing anything. [README.md](README.md) explains everyday use
 |---|---|---|
 | `USE_MOCK` | `false` | Live API. `true` is for local testing only, and the launch check blocks it |
 | `API_URL` | live Apps Script `/exec` URL | Backend web app |
-| `SITE_URL` | `[TBD: SITE_URL]` | **Must be set** (e.g. `https://www.nsgroyalresort.in`) for the sitemap and robots.txt; launch is blocked until it is |
+| `SITE_URL` | `https://www.nsgroyalresort.in` | The live domain; used for the sitemap, robots.txt and structured data |
 | `PHONE` / `WHATSAPP` | `+917013566993` / `917013566993` | All call and WhatsApp links |
 | `FEATURES.cars` | `true` | Cars page and its nav/footer links. If set to `false`, the page is not built and `/cars.html` redirects to Stay |
 | `FEATURES.offers` | `true` | No effect: the offers bar was never wired up and its code was removed in the launch cleanup |
@@ -29,11 +29,11 @@ Read this before changing anything. [README.md](README.md) explains everyday use
 - Packages, prices, add-ons, reviews, blocked dates, bookings, staff and backend settings: the Google Sheet (tabs Packages, Addons, Reviews, Config, ManualBlocks, Bookings, Staff), read through Apps Script.
 - Secrets: Apps Script Script Properties only (never in this repo).
 
-**Before go-live** (`npm run launch` currently lists these): set `SITE_URL`; replace the `[TBD: …]` items still on the site (event inclusions, capacities and advances, `[TBD: confirm hours]`, `[TBD: X hours]`, `[TBD: event name]`, directions and parking); in the Sheet, set `payPageUrl` and run **NSG → Launch check**. See CONTENT.md for every placeholder, and CLEANUP.md for what the launch cleanup removed or kept.
+**Still to fill in** (hidden from visitors until then): the `[TBD: …]` items in `content/site.json` (event inclusions, capacities and advances, box cricket hours, food order notice, event video name, directions and parking). In the Sheet, set `payPageUrl` and run **NSG → Launch check**. See CONTENT.md for every placeholder, and CLEANUP.md for what the launch cleanup removed or kept.
 
 ## Guards (rules for every change)
 
-- **Never invent facts:** prices, ratings, reviews, capacities, amenity details, policy text, phone numbers, URLs. Unknown → an obvious `[TBD: …]` in `content/site.json`, logged in CONTENT.md. The launch check blocks publishing while one is visible.
+- **Never invent facts:** prices, ratings, reviews, capacities, amenity details, policy text, phone numbers, URLs. Unknown → an obvious `[TBD: …]` in `content/site.json`, logged in CONTENT.md. The launch check blocks publishing while one is visible. (Since 2026-12-23 the build leaves out any text still marked `[TBD: …]`, with its line, so visitors never see one; fill it in in `content/site.json` and the line appears.)
 - Plain HTML/CSS/JS, classic `defer` scripts under `window.NSG`, no inline handlers, no frameworks, bundlers or runtime npm packages. Dev-only tools (sharp, qrcode-generator) are fine.
 - Each page loads only the scripts it uses. Home JS budget is under 60 KB (Home loads packages, gallery and reviews lazily).
 - `api.js` is the only file that knows raw response shapes. Every call resolves (never throws) with `{ ok, data }` or `{ ok: false, code, error }`, with timeouts. Mock code stays inside `/* MOCK:START */ … /* MOCK:END */` lines so `--prod` can strip it; the build fails if the markers are unbalanced.

@@ -17,6 +17,7 @@ window.NSG = window.NSG || {};
   /* MOCK:END */
   const TOKEN_KEY = 'nsg_staff_token';
   const TIMEOUT_MS = 15000; // Apps Script cold starts are slow; same reason getInfo/addons use 15 s
+  const IMPORT_TIMEOUT_MS = 60000; // hundreds of rows are read and written in one call
   const cfg = () => window.NSG.CONFIG || { USE_MOCK: true, API_URL: '' };
   const errText = (code) => {
     const e = (window.NSG.UI && window.NSG.UI.errors) || {};
@@ -63,9 +64,9 @@ window.NSG = window.NSG || {};
   }
 
   // ---- Live transport ----
-  async function request(url, init) {
+  async function request(url, init, timeoutMs) {
     const c = new AbortController();
-    const id = setTimeout(() => c.abort(), TIMEOUT_MS);
+    const id = setTimeout(() => c.abort(), timeoutMs || TIMEOUT_MS);
     let json;
     try {
       const res = await fetch(url, Object.assign({ signal: c.signal }, init || {}));
@@ -85,16 +86,16 @@ window.NSG = window.NSG || {};
     delete data.ok;
     return { ok: true, data: data };
   }
-  const post = (body) => request(cfg().API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) });
+  const post = (body, timeoutMs) => request(cfg().API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) }, timeoutMs);
 
-  function staffCall(action, payload) {
+  function staffCall(action, payload, timeoutMs) {
     /* MOCK:START */
     if (cfg().USE_MOCK) return Promise.resolve().then(() => mockStaff(action, payload || {}));
     /* MOCK:END */
     if (action !== 'staffLogin' && !staffToken) { authLost('AUTH'); return Promise.resolve(fail('AUTH')); }
     const body = Object.assign({ action: action }, payload || {});
     if (action !== 'staffLogin') body.staffToken = staffToken;
-    return post(body);
+    return post(body, timeoutMs);
   }
 
   // Numbers from the Sheet may arrive as strings
@@ -148,8 +149,9 @@ window.NSG = window.NSG || {};
   const staffCancel = (bookingId, reason) => staffCall('staffCancel', { bookingId: bookingId, reason: String(reason || '') });
   const staffBlock = (dates, note) => staffCall('staffBlock', { dates: dates || [], note: String(note || '') });
   const staffUnblock = (dates) => staffCall('staffUnblock', { dates: dates || [] });
-  async function staffList(from, to) {
-    const r = await staffCall('staffList', { from: from, to: to });
+  /** phone (optional): only that guest's bookings; the reply repeats the phone when the server applied it */
+  async function staffList(from, to, phone) {
+    const r = await staffCall('staffList', phone ? { from: from, to: to, phone: cleanPhone(phone) } : { from: from, to: to });
     if (r.ok) { r.data.bookings = (r.data.bookings || []).map(normBooking); r.data.blocks = r.data.blocks || []; }
     return r;
   }
@@ -166,6 +168,96 @@ window.NSG = window.NSG || {};
   const staffResendMessage = (bookingId) => staffCall('staffResendMessage', { bookingId: bookingId });
   const staffReviewMessage = (bookingId) => staffCall('staffReviewMessage', { bookingId: bookingId });
 
+  // -------------------------------------------------------------------------
+  // Import, leads, guests and past bookings (docs/api.md "Import old bookings and leads", "Leads", "staffGuests")
+  // -------------------------------------------------------------------------
+  const LEAD_STATUS = ['NEW', 'CONTACTED', 'QUOTED', 'BOOKED', 'LOST'];
+  const dateOrBlank = (v) => (isDateStr(v) ? String(v) : '');
+  /** Leads arrive with lowercase status; the app uses NEW … LOST internally and sends lowercase back */
+  function normLead(l) {
+    l = l || {};
+    const status = String(l.status || 'new').toUpperCase();
+    const interest = String(l.interest || '').toLowerCase();
+    const phone = cleanPhone(l.phone);
+    return {
+      leadId: String(l.leadId || ''), name: String(l.name || ''), phone: phone, phoneLast4: phone.slice(-4), email: String(l.email || ''),
+      enquiryDate: dateOrBlank(l.enquiryDate), interest: ['stay', 'event', 'food'].includes(interest) ? interest : 'other', eventType: String(l.eventType || ''),
+      packageId: String(l.packageId || ''), packageName: String(l.packageName || ''), preferredDate: dateOrBlank(l.preferredDate), guests: num(l.guests) || 0,
+      budget: l.budget === '' || l.budget == null ? null : num(l.budget), followUpDate: dateOrBlank(l.followUpDate),
+      status: LEAD_STATUS.includes(status) ? status : 'NEW', source: String(l.source || '').toLowerCase(), notes: String(l.notes || ''),
+      bookingId: String(l.bookingId || ''), assignedTo: String(l.assignedTo || '')
+    };
+  }
+  function normGuest(g) {
+    g = g || {};
+    const phone = cleanPhone(g.phone);
+    return {
+      phone: phone, phoneLast4: phone.slice(-4), name: String(g.name || ''), email: String(g.email || ''), firstSeen: dateOrBlank(g.firstSeen),
+      lastStay: dateOrBlank(g.lastStay), visits: num(g.visits), totalSpent: num(g.totalSpent), source: String(g.source || '').toLowerCase(),
+      marketingOk: g.marketingOk === true || String(g.marketingOk).toLowerCase() === 'true', notes: String(g.notes || '')
+    };
+  }
+  /** rows: { field: raw cell text } as mapped by staff-import.js; dateFormat 'auto' | 'DMY' | 'MDY'; at most 500 rows */
+  async function staffImportPreview(kind, rows, dateFormat) {
+    const r = await staffCall('staffImportPreview', { kind: kind, rows: rows || [], dateFormat: dateFormat || 'auto' }, IMPORT_TIMEOUT_MS);
+    if (r.ok) {
+      r.data.warnings = r.data.warnings || [];
+      r.data.rows = (r.data.rows || []).map((x) => ({ index: num(x.index), state: ['ok', 'fixed', 'error'].includes(x.state) ? x.state : 'error', fixes: x.fixes || [], errors: x.errors || [], normalized: x.normalized || {} }));
+    }
+    return r;
+  }
+  /** rows: the `normalized` objects of ok and fixed preview rows */
+  async function staffImportCommit(kind, rows, batchLabel) {
+    const r = await staffCall('staffImportCommit', { kind: kind, rows: rows || [], batchLabel: String(batchLabel || '') }, IMPORT_TIMEOUT_MS);
+    if (r.ok) { r.data.imported = num(r.data.imported); r.data.blocking = num(r.data.blocking); r.data.skipped = r.data.skipped || []; }
+    return r;
+  }
+  async function staffImportBatches() {
+    const r = await staffCall('staffImportBatches', {});
+    if (r.ok) r.data.batches = (r.data.batches || []).map((b) => Object.assign({}, b, { count: num(b.count), remaining: num(b.remaining), edited: num(b.edited) }));
+    return r;
+  }
+  async function staffImportUndo(batchId) {
+    const r = await staffCall('staffImportUndo', { batchId: String(batchId || '') }, IMPORT_TIMEOUT_MS);
+    if (r.ok) { r.data.removed = num(r.data.removed); r.data.kept = r.data.kept || []; }
+    return r;
+  }
+  /**
+   * fields: name, phone, email, checkIn, checkOut, package | eventType, bookingType, guests, totalAmount, advancePaid, balancePaid, status, notes.
+   * leadId (optional): the server marks that lead booked with the new bookingId; leadDone is false on an older server that ignores it.
+   */
+  async function staffAddPastBooking(fields, leadId) {
+    const f = Object.assign({}, fields || {});
+    if (f.phone !== undefined) f.phone = cleanPhone(f.phone);
+    const r = await staffCall('staffAddPastBooking', leadId ? { fields: f, leadId: String(leadId) } : { fields: f });
+    if (r.ok) { r.data.booking = normBooking(r.data.booking); r.data.fixes = r.data.fixes || []; r.data.leadDone = Array.isArray(r.data.warnings); r.data.warnings = r.data.warnings || []; }
+    return r;
+  }
+  async function staffLeads(filters) {
+    const r = await staffCall('staffLeads', Object.assign({}, filters || {}));
+    if (r.ok) r.data.leads = (r.data.leads || []).map(normLead);
+    return r;
+  }
+  /** No leadId: creates a lead. With leadId: changes only the fields sent ("" clears one). Status goes lowercase. */
+  async function staffLeadSave(leadId, fields) {
+    const f = Object.assign({}, fields || {});
+    if (f.status) f.status = String(f.status).toLowerCase();
+    if (f.phone !== undefined) f.phone = cleanPhone(f.phone);
+    const body = { fields: f };
+    if (leadId) body.leadId = String(leadId);
+    const r = await staffCall('staffLeadSave', body);
+    if (r.ok) { r.data.lead = normLead(r.data.lead); r.data.warnings = r.data.warnings || []; }
+    return r;
+  }
+  /** Writes nothing: create-link form values for the lead (send its leadId with staffCreateLink) */
+  const staffLeadConvert = (leadId) => staffCall('staffLeadConvert', { leadId: String(leadId || '') });
+  async function staffGuests(query) {
+    const q = String(query || '').trim();
+    const r = await staffCall('staffGuests', q ? { query: q } : {});
+    if (r.ok) r.data.guests = (r.data.guests || []).map(normGuest);
+    return r;
+  }
+
   Object.assign(api, {
     getByToken: getByToken,
     setStaffToken: setStaffToken,
@@ -176,6 +268,8 @@ window.NSG = window.NSG || {};
     staffCollectBalance: staffCollectBalance, staffCancel: staffCancel, staffBlock: staffBlock, staffUnblock: staffUnblock,
     staffList: staffList, staffCalendar: staffCalendar, staffBooking: staffBooking, staffResendMessage: staffResendMessage,
     staffReviewMessage: staffReviewMessage,
+    staffImportPreview: staffImportPreview, staffImportCommit: staffImportCommit, staffImportBatches: staffImportBatches, staffImportUndo: staffImportUndo,
+    staffAddPastBooking: staffAddPastBooking, staffLeads: staffLeads, staffLeadSave: staffLeadSave, staffLeadConvert: staffLeadConvert, staffGuests: staffGuests,
     // display helpers shared by pay.js and staff.js
     fmt: { dayLabel: dayLabel, inr: inr, nights: nightsBetween, cleanPhone: cleanPhone, today: () => M.today(), addDays: (d, n) => M.addDays(d, n) }
   });
@@ -434,7 +528,13 @@ window.NSG = window.NSG || {};
     b.balance = balanceOf(b);
     all[id] = b;
     save(all);
-    return { ok: true, data: Object.assign(linkResult(b), { warnings: d.warnings }) };
+    const warnings = d.warnings.slice();
+    if (p.leadId) {
+      const list = leadsStore();
+      const lead = list.find((l) => l.leadId === p.leadId);
+      if (lead) { Object.assign(lead, { status: 'booked', bookingId: id }); saveLeads(list); } else warnings.push('Lead ' + p.leadId + ' not found; the booking still stands');
+    }
+    return { ok: true, data: Object.assign(linkResult(b), { warnings: warnings }) };
   }
 
   async function mockUpdateLink(p) {
@@ -483,6 +583,256 @@ window.NSG = window.NSG || {};
       balance: balanceOf(b), balancePaid: num(b.balancePaid), remaining: remainingOf(b), isSpecialPrice: !!b.isSpecialPrice, createdBy: b.createdBy || '',
       holdExpiresAt: b.holdExpiresAt || null, token: b.linkToken || ''
     };
+  }
+
+  // ---- Mock import, leads, guests and past bookings (localStorage nsg_mock_leads / nsg_mock_imports) ----
+  const LEADS_KEY = 'nsg_mock_leads';
+  const IMPORTS_KEY = 'nsg_mock_imports';
+  const readJson = (k, dflt) => { try { return JSON.parse(ls.get(k)) || dflt; } catch (e) { return dflt; } };
+  const OPEN_LEAD = (l) => !['booked', 'lost'].includes(l.status);
+  function leadsStore() {
+    let list = readJson(LEADS_KEY, null);
+    if (!list || (list[0] && /[A-Z]/.test(list[0].status))) { // re-seed data saved by an older mock (uppercase status)
+      const d = (n) => M.addDays(M.today(), n);
+      const mk = (id, o) => Object.assign({ leadId: id, email: '', enquiryDate: d(-3), interest: 'stay', eventType: '', packageId: '', preferredDate: '', guests: 0, budget: null, followUpDate: '', status: 'new', source: 'whatsapp', notes: '', bookingId: '', assignedTo: '', marketingOk: false }, o);
+      list = [
+        mk('LD-0001', { name: 'Sanjay Patel', phone: '9876512345', interest: 'event', eventType: 'birthday', preferredDate: d(40), guests: 60, budget: 60000, followUpDate: d(0), status: 'contacted', source: 'instagram', notes: 'Birthday party, wants DJ', marketingOk: true }),
+        mk('LD-0002', { name: 'Divya Menon', phone: '9876523456', preferredDate: d(14), guests: 12, followUpDate: d(-2), status: 'quoted', source: 'phone', notes: 'Sent the Ground Floor price' }),
+        mk('LD-0003', { name: 'Rahul Verma', phone: '9876534567', preferredDate: d(21), guests: 8, followUpDate: d(3), source: 'other' }),
+        mk('LD-0004', { name: 'Fatima Shaikh', phone: '9876545678', interest: 'other', notes: 'Asked about day visits' }),
+        // Same phone as the confirmed mock stay, so Guests shows a guest with a stay and a lead
+        mk('LD-0005', { name: 'Arjun Reddy', phone: '9876533333', preferredDate: d(25), guests: 10, status: 'booked', bookingId: 'BK-LINK-CONF', source: 'referral', marketingOk: true })
+      ];
+      ls.set(LEADS_KEY, JSON.stringify(list));
+    }
+    return list;
+  }
+  const saveLeads = (list) => ls.set(LEADS_KEY, JSON.stringify(list));
+  const importsStore = () => readJson(IMPORTS_KEY, { batches: [] });
+  const saveImports = (s) => ls.set(IMPORTS_KEY, JSON.stringify(s));
+  const pkgByText = (v) => {
+    const s = String(v || '').trim().toLowerCase().replace(/\s+/g, '');
+    if (!s) return null;
+    const plain = (p) => p.name.toLowerCase().replace(/\s*\(mock\)/, '').replace(/\s+/g, '');
+    return (M.info.packages || []).find((p) => p.id === s || plain(p) === s) || (M.info.packages || []).find((p) => plain(p).startsWith(s)) || null;
+  };
+  const clashText = (c) => `dates not free: clashes with ${c.status} ${c.bookingId ? 'booking ' + c.bookingId + ' ' : ''}(${c.name || 'blocked date'})`;
+  const SI = () => window.NSG.StaffImport || null; // the app's own parser (staff-import.js) does the mock server's reading
+  const say = (item) => (SI() && SI().describe ? SI().describe(item) : item.code);
+
+  /** Server side of a preview: read raw cells, then package, status by date, clashes and duplicates */
+  function mockImportPreview(p) {
+    if (!['bookings', 'leads'].includes(p.kind)) return fail('INVALID_KIND', { detail: 'kind must be bookings or leads' });
+    const rows = p.rows || [];
+    if (rows.length > 500) return fail('TOO_MANY_ROWS', { detail: 'At most 500 rows per preview.' });
+    const P = SI();
+    if (!P) return fail('GENERIC_ERROR', { detail: 'Mock preview needs staff-import.js' });
+    const fields = P.FIELDS[p.kind].map((f) => f[0]);
+    const table = { headers: fields, rows: rows.map((r) => fields.map((f) => (r[f] == null ? '' : String(r[f])))) };
+    const df = { DMY: 'dmy', MDY: 'mdy' }[String(p.dateFormat || '').toUpperCase()] || 'auto';
+    const read = P.normalizeRows(p.kind, table, Object.fromEntries(fields.map((f, i) => [f, i])), df, M.today());
+    const all = ensureSeed();
+    const leads = leadsStore();
+    const out = read.map((r, index) => {
+      const n = r.norm, fixes = r.fixes.map(say);
+      // Like the real server, a duplicate names the row by its place in the list sent (from 1)
+      const errors = r.problems.map((x) => (x.code === 'DUPLICATE_IN_PASTE' ? `duplicate: same phone and ${p.kind === 'leads' ? 'enquiry date' : 'check-in'} as row ${x.n - 1}` : say(x)));
+      let normalized;
+      if (p.kind === 'leads') {
+        if (n.phone && leads.some((l) => l.phone === n.phone && l.enquiryDate === (n.enquiryDate || M.today()))) errors.push('duplicate: this lead is already in Leads');
+        normalized = { name: n.name, phone: n.phone, email: n.email, enquiryDate: n.enquiryDate || M.today(), interest: n.interest, preferredDate: n.preferredDate, guests: n.guests || '', budget: n.budget == null ? '' : n.budget, source: String(n.source || 'other').toLowerCase(), status: String(n.status || 'NEW').toLowerCase(), followUpDate: n.followUpDate, notes: n.notes };
+      } else {
+        const pk = pkgByText(n.package);
+        if (n.package && !pk) fixes.push(say({ code: 'package', from: n.package }));
+        let status = n.status;
+        if (status === 'CONFIRMED' && n.checkOut && n.checkOut <= M.today()) status = 'COMPLETED';
+        const total = n.totalAmount == null ? (n.advancePaid || 0) + (n.balancePaid || 0) : n.totalAmount;
+        if (n.checkIn && n.checkOut && n.checkOut > n.checkIn) {
+          const dup = Object.values(all).find((b) => b.phone === n.phone && b.checkIn === n.checkIn && !['EXPIRED', 'REJECTED'].includes(b.status));
+          if (dup) errors.push(`duplicate: already in Bookings as ${dup.bookingId}`);
+          else if (status === 'CONFIRMED') {
+            const c = conflictFor(n.checkIn < M.today() ? M.today() : n.checkIn, n.checkOut);
+            if (c) {
+              const hit = all[c.bookingId];
+              errors.push(say({ code: 'DATES_CLASH', name: c.name || 'Blocked date', checkIn: hit ? hit.checkIn : c.date, checkOut: hit ? hit.checkOut : M.addDays(c.date, 1) }));
+            }
+          }
+        }
+        normalized = { name: n.name, phone: n.phone, email: n.email, checkIn: n.checkIn, checkOut: n.checkOut, nights: n.checkIn && n.checkOut ? nightsBetween(n.checkIn, n.checkOut) : '', guests: n.guests || '', package: pk ? pk.id : '', bookingType: 'stay', eventType: '', totalAmount: total, advancePaid: n.advancePaid || 0, balancePaid: n.balancePaid || 0, balanceMethod: '', status: status, notes: n.notes };
+      }
+      return { index: index, state: errors.length ? 'error' : fixes.length ? 'fixed' : 'ok', errors: errors, fixes: fixes, normalized: normalized };
+    });
+    const summary = { ok: out.filter((r) => r.state === 'ok').length, fixed: out.filter((r) => r.state === 'fixed').length, error: out.filter((r) => r.state === 'error').length };
+    return { ok: true, data: { kind: p.kind, dateFormat: p.dateFormat || 'auto', summary: summary, warnings: [], rows: out } };
+  }
+
+  function mockImportCommit(p) {
+    if (!['bookings', 'leads'].includes(p.kind)) return fail('INVALID_KIND');
+    const s = importsStore();
+    const batchId = 'IMP-' + M.today().replace(/-/g, '') + '-' + rand(4);
+    const all = ensureSeed();
+    const leads = leadsStore();
+    let imported = 0, blocking = 0;
+    const skipped = [];
+    (p.rows || []).forEach((r, index) => {
+      if (p.kind === 'leads') {
+        if (!r.name || !/^\d{10}$/.test(r.phone || '')) return skipped.push({ index: index, reason: 'name and a 10-digit phone are needed' });
+        leads.push(Object.assign({ leadId: 'LD-' + rand(6).toUpperCase(), eventType: '', packageId: '', bookingId: '', assignedTo: '', marketingOk: false, createdAt: new Date().toISOString(), importBatch: batchId }, r));
+        return imported++;
+      }
+      if (!isDateStr(r.checkIn) || !isDateStr(r.checkOut) || r.checkOut <= r.checkIn) return skipped.push({ index: index, reason: 'check-in and check-out dates are needed' });
+      if (r.status === 'CONFIRMED') {
+        const c = conflictFor(r.checkIn < M.today() ? M.today() : r.checkIn, r.checkOut);
+        if (c) return skipped.push({ index: index, reason: clashText(c) });
+      }
+      if (Object.values(all).some((b) => b.phone === r.phone && b.checkIn === r.checkIn && !['EXPIRED', 'REJECTED'].includes(b.status))) return skipped.push({ index: index, reason: 'duplicate: already in Bookings' });
+      const pk = pkgOf(r.package);
+      const id = 'BK-' + rand(6).toUpperCase();
+      const adv = num(r.advancePaid), bal = num(r.balancePaid);
+      all[id] = {
+        bookingId: id, createdAt: new Date().toISOString(), name: r.name, phone: r.phone, email: r.email || '', bookingType: 'stay',
+        packageId: pk ? pk.id : null, packageName: pk ? pk.name : '', eventType: null, guests: num(r.guests) || 1,
+        checkIn: r.checkIn, checkOut: r.checkOut, nights: nightsBetween(r.checkIn, r.checkOut), amount: adv, total: num(r.totalAmount), baseTotal: null,
+        addons: [], addonsTotal: 0, isSpecialPrice: false, priceNote: '', staffNote: r.notes || '', status: r.status, source: 'import', linkToken: '',
+        createdBy: session().name, holdExpiresAt: null, advancePaid: adv, balancePaid: bal, balanceMethod: bal ? 'other' : '', confirmedAt: new Date().toISOString(),
+        utr: null, requestId: '', notes: '', importBatch: batchId
+      };
+      all[id].balance = balanceOf(all[id]);
+      imported++;
+      if (r.status === 'CONFIRMED' && r.checkOut > M.today()) blocking++;
+    });
+    save(all);
+    saveLeads(leads);
+    if (imported) {
+      s.batches.unshift({ batchId: batchId, kind: p.kind, label: String(p.batchLabel || ''), count: imported, by: session().name, at: new Date().toISOString() });
+      saveImports(s);
+    }
+    return { ok: true, data: { batchId: imported ? batchId : null, imported: imported, blocking: blocking, skipped: skipped } };
+  }
+
+  function mockImportBatches() {
+    const all = ensureSeed();
+    const leads = leadsStore();
+    const batches = importsStore().batches.map((b) => Object.assign({}, b, {
+      remaining: b.kind === 'leads' ? leads.filter((l) => l.importBatch === b.batchId).length : Object.values(all).filter((x) => x.importBatch === b.batchId).length,
+      edited: 0
+    }));
+    return { ok: true, data: { batches: batches } };
+  }
+
+  function mockImportUndo(p) {
+    const batch = importsStore().batches.find((b) => b.batchId === p.batchId);
+    if (!batch) return fail('NOT_FOUND');
+    let removed = 0;
+    if (batch.kind === 'leads') {
+      const list = leadsStore();
+      const keep = list.filter((l) => l.importBatch !== batch.batchId);
+      removed = list.length - keep.length;
+      saveLeads(keep);
+    } else {
+      const all = ensureSeed();
+      Object.keys(all).forEach((id) => { if (all[id].importBatch === batch.batchId) { delete all[id]; removed++; } });
+      save(all);
+    }
+    return { ok: true, data: { batchId: batch.batchId, removed: removed, kept: [] } };
+  }
+
+  /** One past or future booking without a pay link: same rules as one import row */
+  function mockAddPastBooking(p) {
+    const f = p.fields || {};
+    const all = ensureSeed();
+    const errors = [];
+    const phone = cleanPhone(f.phone);
+    if (!String(f.name || '').trim()) errors.push('name is missing');
+    if (!/^[6-9]\d{9}$/.test(phone) && !f.email) errors.push('phone is not a 10-digit mobile');
+    const ci = f.checkIn, co = f.checkOut || (f.bookingType === 'event' && isDateStr(ci) ? M.addDays(ci, 1) : '');
+    if (!isDateStr(ci) || !isDateStr(co) || co <= ci) errors.push('check-in and check-out are needed, check-out after check-in');
+    const isEvent = f.bookingType === 'event';
+    const pk = isEvent ? null : pkgOf(f.package) || pkgByText(f.package);
+    const evt = isEvent ? evOf(f.eventType) : null;
+    if (!isEvent && !pk) errors.push('package not found');
+    if (isEvent && !evt) errors.push('event type not found');
+    const adv = Math.round(num(f.advancePaid)), bal = Math.round(num(f.balancePaid));
+    const total = f.totalAmount === '' || f.totalAmount == null ? adv + bal : Math.round(num(f.totalAmount));
+    if (!(total > 0)) errors.push('total is missing');
+    if (adv + bal > total) errors.push('advance and balance paid add up to more than the total');
+    if (errors.length) return fail('INVALID_ROW', { errors: errors, detail: errors.join('; ') });
+    const dup = Object.values(all).find((b) => b.phone === phone && b.checkIn === ci && !['EXPIRED', 'REJECTED'].includes(b.status));
+    if (dup) return fail('DUPLICATE', { detail: `duplicate: already in Bookings as ${dup.bookingId}` });
+    if (co > M.today()) {
+      const c = conflictFor(ci < M.today() ? M.today() : ci, co);
+      if (c) return fail('DATES_UNAVAILABLE', { conflict: c });
+    }
+    const id = 'BK-' + rand(6).toUpperCase();
+    const ts = new Date().toISOString();
+    all[id] = {
+      bookingId: id, createdAt: ts, name: String(f.name).trim(), phone: phone, email: f.email || '', bookingType: isEvent ? 'event' : 'stay',
+      packageId: pk ? pk.id : null, packageName: pk ? pk.name : '', eventType: evt ? evt.id : null, guests: Math.max(1, Math.round(num(f.guests)) || 1),
+      checkIn: ci, checkOut: co, nights: nightsBetween(ci, co), amount: adv, total: total, baseTotal: null, addons: [], addonsTotal: 0,
+      isSpecialPrice: false, priceNote: '', staffNote: String(f.notes || ''), status: co > M.today() ? 'CONFIRMED' : 'COMPLETED', source: 'walkin', linkToken: '',
+      createdBy: session().name, holdExpiresAt: null, advancePaid: adv, balancePaid: bal, balanceMethod: bal ? 'other' : '', confirmedAt: ts, utr: null, requestId: '', notes: ''
+    };
+    all[id].balance = balanceOf(all[id]);
+    save(all);
+    const list = leadsStore();
+    const lead = p.leadId && list.find((l) => l.leadId === p.leadId);
+    if (lead) { Object.assign(lead, { status: 'booked', bookingId: id }); saveLeads(list); }
+    return { ok: true, data: { booking: bookingOut(all[id]), fixes: [], warnings: p.leadId && !lead ? ['Lead ' + p.leadId + ' not found; the booking still stands'] : [] } };
+  }
+
+  function mockLeadSave(p) {
+    const list = leadsStore();
+    const f = Object.assign({}, p.fields || {});
+    const bad = [];
+    if (f.status !== undefined && !['new', 'contacted', 'quoted', 'booked', 'lost'].includes(String(f.status))) bad.push('status must be new, contacted, quoted, booked or lost');
+    if (f.interest !== undefined && f.interest !== '' && !['stay', 'event', 'food', 'other'].includes(String(f.interest))) bad.push('interest must be stay, event, food or other');
+    if (f.phone !== undefined && f.phone !== '' && !/^\d{10}$/.test(f.phone)) bad.push('phone is not a 10-digit mobile');
+    if (bad.length) return fail('INVALID_ROW', { errors: bad, detail: bad.join('; ') });
+    if (p.leadId) {
+      const cur = list.find((x) => x.leadId === p.leadId);
+      if (!cur) return fail('NOT_FOUND');
+      Object.assign(cur, f, { updatedAt: new Date().toISOString(), updatedBy: session().name });
+      saveLeads(list);
+      return { ok: true, data: { created: false, warnings: [], lead: cur } };
+    }
+    if (!f.phone && !f.email) return fail('INVALID_ROW', { errors: ['a lead needs a phone or an email'], detail: 'a lead needs a phone or an email' });
+    const same = list.find((l) => l.phone === f.phone && l.email === (f.email || '') && l.enquiryDate === (f.enquiryDate || M.today()));
+    const lead = Object.assign({ leadId: 'LD-' + rand(6).toUpperCase(), name: '', phone: '', email: '', enquiryDate: M.today(), interest: 'stay', eventType: '', packageId: '', preferredDate: '', guests: 0, budget: null, followUpDate: '', status: 'new', source: 'other', notes: '', bookingId: '', assignedTo: '', marketingOk: false, createdAt: new Date().toISOString(), createdBy: session().name }, f);
+    list.push(lead);
+    saveLeads(list);
+    return { ok: true, data: { created: true, warnings: same ? [`${same.leadId} already has the same contact and enquiry date`] : [], lead: lead } };
+  }
+
+  function mockGuests(p) {
+    const all = ensureSeed();
+    const by = {};
+    const get = (phone, name) => (by[phone] = by[phone] || { phone: phone, name: name, email: '', firstSeen: '', lastStay: '', visits: 0, totalSpent: 0, source: '', marketingOk: false, notes: '' });
+    Object.values(all).map(tick).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1)).forEach((b) => {
+      if (!b.phone) return;
+      const g = get(b.phone, b.name);
+      g.name = b.name;
+      if (!g.firstSeen || b.checkIn < g.firstSeen) g.firstSeen = b.checkIn;
+      if (!g.source) g.source = b.source === 'import' || b.source === 'walkin' || b.source === 'link' || b.source === 'web' ? (b.source === 'walkin' ? 'walkin' : 'other') : b.source;
+      if (['CONFIRMED', 'COMPLETED'].includes(b.status)) {
+        g.totalSpent += num(b.advancePaid) + num(b.balancePaid);
+        if (b.checkIn <= M.today()) { g.visits++; if (b.checkIn > g.lastStay) g.lastStay = b.checkIn; }
+      }
+    });
+    leadsStore().forEach((l) => { const g = get(l.phone, l.name); if (!g.firstSeen || l.enquiryDate < g.firstSeen) g.firstSeen = l.enquiryDate; if (l.source && (!g.source || g.source === 'other')) g.source = l.source; if (l.marketingOk) g.marketingOk = true; });
+    const q = String(p.query || '').trim().toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    const rows = Object.values(by).filter((g) => !q || (digits && g.phone.includes(digits)) || g.name.toLowerCase().includes(q))
+      .sort((a, b) => (b.lastStay || '').localeCompare(a.lastStay || '') || a.name.localeCompare(b.name));
+    return { ok: true, data: { total: rows.length, guests: rows.slice(0, 50) } };
+  }
+
+  function bookingOut(b) {
+    return Object.assign(listRow(b), {
+      name: b.name, phone: b.phone, email: b.email || '', utr: b.utr || '', notes: b.notes || '', staffNote: b.staffNote || '', priceNote: b.priceNote || '',
+      createdAt: b.createdAt, confirmedAt: b.confirmedAt || null, updatedBy: b.updatedBy || '', updatedAt: b.updatedAt || null,
+      balanceMethod: b.balanceMethod || '', settledAt: b.settledAt || null, settledBy: b.settledBy || '', addons: b.addons || [], addonsTotal: num(b.addonsTotal),
+      baseTotal: b.baseTotal, payUrl: b.linkToken ? payUrlOf(b) : '', requestId: b.requestId || ''
+    });
   }
 
   async function mockStaff(action, p) {
@@ -551,7 +901,7 @@ window.NSG = window.NSG || {};
       case 'staffCollectBalance': {
         const b = find();
         if (!b) return fail('NOT_FOUND');
-        if (b.status !== 'CONFIRMED') return fail('INVALID_STATUS');
+        if (!['CONFIRMED', 'COMPLETED'].includes(b.status)) return fail('INVALID_STATUS');
         if (!['cash', 'upi', 'other'].includes(String(p.method))) return fail('INVALID_METHOD');
         const amt = Math.round(num(p.amount));
         const remaining = remainingOf(b);
@@ -561,11 +911,12 @@ window.NSG = window.NSG || {};
         return { ok: true, data: { bookingId: b.bookingId, balancePaid: b.balancePaid, balanceMethod: b.balanceMethod, remaining: remainingOf(b) } };
       }
       case 'staffCancel': {
+        if (!String(p.reason || '').trim()) return fail('MISSING_FIELD', { detail: 'reason is required' });
         const b = find();
         if (!b) return fail('NOT_FOUND');
         if (b.status === 'CANCELLED') return { ok: true, data: { bookingId: b.bookingId, status: 'CANCELLED', already: true } };
         if (!['HOLD', 'PAYMENT_SUBMITTED', 'CONFIRMED', 'EXPIRED'].includes(b.status)) return fail('INVALID_STATUS');
-        Object.assign(b, { status: 'CANCELLED', updatedBy: me, staffNote: [b.staffNote, p.reason ? 'Cancelled: ' + p.reason : ''].filter(Boolean).join(' · ') });
+        Object.assign(b, { status: 'CANCELLED', updatedBy: me, staffNote: [b.staffNote, `Cancelled by ${me}: ${p.reason}`].filter(Boolean).join(' | ') });
         save(all);
         return { ok: true, data: { bookingId: b.bookingId, status: 'CANCELLED', already: false } };
       }
@@ -596,10 +947,10 @@ window.NSG = window.NSG || {};
       case 'staffList': {
         const bad = invalidDates();
         if (bad) return bad;
-        const rows = Object.values(all).map(tick).filter((b) => b.checkIn < p.to && b.checkOut > p.from).sort((a, b) => (a.checkIn < b.checkIn ? -1 : 1)).map(listRow);
+        const rows = Object.values(all).map(tick).filter((b) => b.checkIn < p.to && b.checkOut > p.from && (!p.phone || b.phone === p.phone)).sort((a, b) => (a.checkIn < b.checkIn ? -1 : 1)).map(listRow);
         const blk = blocks().filter((x) => x.date >= p.from && x.date < p.to).map((x) => ({ blockId: 'BLOCK-' + x.date, date: x.date, reason: x.reason || '', addedBy: x.addedBy || '' }));
         save(all);
-        return { ok: true, data: { from: p.from, to: p.to, bookings: rows, blocks: blk } };
+        return { ok: true, data: Object.assign({ from: p.from, to: p.to, bookings: rows, blocks: blk }, p.phone ? { phone: p.phone } : {}) };
       }
       case 'staffCalendar': {
         const bad = invalidDates();
@@ -618,12 +969,7 @@ window.NSG = window.NSG || {};
       case 'staffBooking': {
         const b = find();
         if (!b) return fail('NOT_FOUND');
-        return { ok: true, data: { booking: Object.assign(listRow(b), {
-          name: b.name, phone: b.phone, email: b.email || '', utr: b.utr || '', notes: b.notes || '', staffNote: b.staffNote || '', priceNote: b.priceNote || '',
-          createdAt: b.createdAt, confirmedAt: b.confirmedAt || null, updatedBy: b.updatedBy || '', updatedAt: b.updatedAt || null,
-          balanceMethod: b.balanceMethod || '', settledAt: b.settledAt || null, settledBy: b.settledBy || '', addons: b.addons || [], addonsTotal: num(b.addonsTotal),
-          baseTotal: b.baseTotal, payUrl: b.linkToken ? payUrlOf(b) : '', requestId: b.requestId || ''
-        }) } };
+        return { ok: true, data: { booking: bookingOut(b) } };
       }
       case 'staffResendMessage': {
         const b = find();
@@ -635,10 +981,29 @@ window.NSG = window.NSG || {};
       case 'staffReviewMessage': {
         const b = find();
         if (!b) return fail('NOT_FOUND');
-        if (b.status !== 'CONFIRMED') return fail('INVALID_STATUS');
+        if (!['CONFIRMED', 'COMPLETED'].includes(b.status)) return fail('INVALID_STATUS');
         const msg = `Hi ${firstName(b.name)}! Thank you for choosing NSG Royal Resort. We hope you had a wonderful time with us.\nIf you have a minute, a Google review would mean a lot to us: https://example.com/MOCK-review-link\nThank you!`;
         return { ok: true, data: { bookingId: b.bookingId, message: msg, waUrl: waUrlOf(b, msg) } };
       }
+      case 'staffImportPreview': return mockImportPreview(p);
+      case 'staffImportCommit': return mockImportCommit(p);
+      case 'staffImportBatches': return mockImportBatches();
+      case 'staffImportUndo': return mockImportUndo(p);
+      case 'staffAddPastBooking': return mockAddPastBooking(p);
+      case 'staffLeadSave': return mockLeadSave(p);
+      case 'staffLeads': {
+        const rows = leadsStore().filter((l) => (!p.status || l.status === String(p.status).toLowerCase()) && (!p.from || l.enquiryDate >= p.from) && (!p.to || l.enquiryDate <= p.to))
+          .sort((a, b) => (a.followUpDate || '9') .localeCompare(b.followUpDate || '9') || String(b.enquiryDate).localeCompare(String(a.enquiryDate)));
+        return { ok: true, data: { total: rows.length, leads: rows } };
+      }
+      case 'staffLeadConvert': {
+        const l = leadsStore().find((x) => x.leadId === p.leadId);
+        if (!l) return fail('NOT_FOUND');
+        const ev = l.interest === 'event';
+        const d = l.preferredDate && l.preferredDate >= M.today() ? l.preferredDate : '';
+        return { ok: true, data: { leadId: l.leadId, warnings: [], fields: { leadId: l.leadId, bookingType: ev ? 'event' : 'stay', package: ev ? '' : l.packageId || '', eventType: ev ? l.eventType || '' : '', checkIn: d, checkOut: ev && d ? M.addDays(d, 1) : '', guests: l.guests || '', name: l.name, phone: l.phone, note: l.notes || '' } } };
+      }
+      case 'staffGuests': return mockGuests(p);
       default: return fail('GENERIC_ERROR', { detail: 'Unknown action ' + action });
     }
   }

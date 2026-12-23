@@ -83,7 +83,7 @@
             <span class="tier-guests"><svg class="pk-ic" aria-hidden="true"><use href="#pk-i-guests"/></svg>{{.guests}}</span>
             <h3 class="tier-name">{{.name}}</h3>
             <p class="tier-price">{{.price}}</p>
-            <p class="tier-note">{{.note}}</p>
+            <p class="tier-note" data-optional>{{.note}}</p>
             <div class="tier-actions">
               <a href="#enquire-form" class="btn btn-primary btn-md" data-tier="{{.enquiryNote}}" data-cta="events:tier-hold-{{.id}}">{{events.holdDate}}</a>
               <a href="https://wa.me/{{config.WHATSAPP}}" class="btn btn-secondary btn-md" target="_blank" rel="noopener noreferrer" data-wa-text="{{.whatsappText}}" data-cta="events:tier-whatsapp-{{.id}}">{{events.tierWhatsApp}}</a>
@@ -235,7 +235,7 @@
               <button type="button" class="vf-btn vf-play" aria-label="{{copy.videos.playLabel}}" data-label-play="{{copy.videos.playLabel}}" data-label-pause="{{copy.videos.pause}}"></button>
               <button type="button" class="vf-btn vf-mute" aria-label="{{copy.videos.mute}}" data-label-unmute="{{copy.videos.mute}}" data-label-mute="{{copy.videos.unmute}}"></button>
             </div>
-            <figcaption class="vf-caption">{{.title}}</figcaption>
+            <figcaption class="vf-caption" data-optional>{{.title}}</figcaption>
           </figure><!--/each-->
                     <div class="video-grid">
             <!--each:gallery.videoItems--><button type="button" class="video-card reveal" data-yt-id="{{.ytId}}" data-title="{{.title}}" aria-label="{{copy.videos.play}}: {{.title}}"><span class="video-thumb-wrap">{{.thumbHtml}}<span class="video-play" aria-hidden="true"></span></span><span class="video-meta"><span class="video-title">{{.title}}</span><span class="video-desc">{{.description}}</span></span></button><!--/each-->

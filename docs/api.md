@@ -7,7 +7,7 @@ One Google Apps Script web app. GET uses query parameters. POST sends JSON as th
 { "ok": false, "error": "Readable message", "code": "ERROR_CODE" }
 ```
 
-Contents: [Public: website](#public-website) · [Packages](#packages) · [Add-ons](#add-ons) · [Reviews](#reviews) · [Guest pay page](#guest-pay-page) · [Staff app](#staff-app) · [Telegram](#telegram) · [Sheets](#sheets) · [Error codes](#error-codes)
+Contents: [Public: website](#public-website) · [Packages](#packages) · [Add-ons](#add-ons) · [Reviews](#reviews) · [Guest pay page](#guest-pay-page) · [Staff app](#staff-app) · [Telegram](#telegram) · [Sheets](#sheets) · [Sheet menu and launch tools](#sheet-menu-and-launch-tools) · [Error codes](#error-codes)
 
 ---
 
@@ -157,7 +157,7 @@ For pay-link and walk-in bookings only. It never returns phone, email, UTR, crea
 }
 ```
 
-- `status` is HOLD, PAYMENT_SUBMITTED, CONFIRMED, EXPIRED, REJECTED or CANCELLED. A HOLD past its expiry shows as EXPIRED.
+- `status` is HOLD, PAYMENT_SUBMITTED, CONFIRMED, EXPIRED, REJECTED or CANCELLED. A HOLD past its expiry shows as EXPIRED. A COMPLETED booking still shows as CONFIRMED here, so the guest's page does not change after the stay.
 - `payment` is null unless the status is HOLD.
 - `advancePaid` is set only when CONFIRMED.
 - An unknown token gives `NOT_FOUND`.
@@ -198,7 +198,7 @@ All staff have equal rights. Every action is a POST whose JSON body includes `"s
 → { "ok": true, "found": false }
 ```
 
-`visits` counts CONFIRMED bookings. `lastStay` is the month of the latest one.
+`visits` counts CONFIRMED and COMPLETED bookings, imported ones included. `lastStay` is the month of the latest one. Both come from the Guests tab; a phone that is not listed there is looked up in Bookings.
 
 ### staffQuote (writes nothing)
 
@@ -241,6 +241,7 @@ All staff have equal rights. Every action is a POST whose JSON body includes `"s
 - **holdHours** is 6, 12, 24 or 48. Leave it out to use Config `linkHoldHours`.
 - **Dates already taken** give `DATES_UNAVAILABLE` with what holds them: `"conflict": { "name": "Ravi", "source": "link", "status": "HOLD", "bookingId": "BK-…" }`. A manual block shows `"source": "block", "status": "BLOCKED"`.
 - **`"confirmWithoutAdvance": true`** (requires `note`): the booking is created CONFIRMED with source `walkin`, `advancePaid` 0 and balance = total. A token is still created, so the guest can view the confirmation, and the guest message uses the "confirmed" wording.
+- **`leadId`** (optional, from staffLeadConvert) marks that lead `booked` and stores the bookingId on it.
 - **Guest message wording** comes from Config `linkMessageTemplate`.
 
 ### staffUpdateLink
@@ -288,7 +289,7 @@ All staff have equal rights. Every action is a POST whose JSON body includes `"s
 → { "ok": true, "bookingId": "BK-…", "balancePaid": 36000, "balanceMethod": "cash", "remaining": 0 }
 ```
 
-- CONFIRMED only.
+- CONFIRMED or COMPLETED only.
 - `method` is cash, upi or other.
 - Repeated payments add up.
 - More than the remaining amount gives `INVALID_AMOUNT` with `remaining`.
@@ -300,7 +301,7 @@ All staff have equal rights. Every action is a POST whose JSON body includes `"s
 → { "ok": true, "bookingId": "BK-…", "status": "CANCELLED", "already": false }
 ```
 
-- Works on HOLD, PAYMENT_SUBMITTED, CONFIRMED and EXPIRED bookings, and frees the dates.
+- Works on HOLD, PAYMENT_SUBMITTED, CONFIRMED and EXPIRED bookings, and frees the dates. A COMPLETED booking cannot be cancelled.
 - The Telegram notice mentions any advance received.
 
 ### staffBlock / staffUnblock
@@ -317,7 +318,7 @@ All staff have equal rights. Every action is a POST whose JSON body includes `"s
 
 ### staffList / staffCalendar
 
-Both take `from` and `to` (YYYY-MM-DD). They cover the nights in [from, to), at most 400 days.
+Both take `from` and `to` (YYYY-MM-DD). They cover the nights in [from, to), at most 400 days. `staffList` also takes an optional `phone`: it then returns only that guest's bookings and repeats the 10-digit `phone` in the reply (a wrong number gives `INVALID_PHONE`).
 
 ```json
 { "action": "staffList", "staffToken": "…", "from": "2027-01-01", "to": "2027-02-01" }
@@ -336,8 +337,8 @@ Both take `from` and `to` (YYYY-MM-DD). They cover the nights in [from, to), at 
     { "date": "2027-01-10", "state": "confirmed" }, { "date": "2027-01-11", "state": "free" }] }
 ```
 
-- The list includes every source (web, link, walkin) and every status.
-- Calendar states are free, hold, pending (payment submitted), confirmed and blocked. When several apply, the strongest wins: confirmed > pending > hold > blocked.
+- The list includes every source (web, link, walkin, import) and every status. `COMPLETED` is a past stay: a daily trigger sets it the night after check-out.
+- Calendar states are free, hold, pending (payment submitted), confirmed (also COMPLETED stays) and blocked. When several apply, the strongest wins: confirmed > pending > hold > blocked.
 
 ### staffBooking / staffResendMessage
 
@@ -347,7 +348,8 @@ Both take `from` and `to` (YYYY-MM-DD). They cover the nights in [from, to), at 
     "utr": "UTR999888777", "notes": "", "staffNote": "…", "priceNote": "repeat guest",
     "createdAt": "…", "confirmedAt": "…", "updatedBy": "", "updatedAt": null,
     "balanceMethod": "", "settledAt": null, "settledBy": "", "addons": [ … ], "addonsTotal": 2000,
-    "baseTotal": 45000, "payUrl": "…", "requestId": "…" } }
+    "baseTotal": 45000, "payUrl": "…", "requestId": "…",
+    "importBatchId": "", "importedBy": "", "importedAt": null } }
 
 { "action": "staffResendMessage", "staffToken": "…", "bookingId": "BK-…" }
 → { "ok": true, "bookingId": "BK-…", "status": "HOLD", "payUrl": "…", "guestMessage": "…", "waUrl": "…" }
@@ -361,12 +363,111 @@ Both take `from` and `to` (YYYY-MM-DD). They cover the nights in [from, to), at 
 ```
 
 - Open `waUrl` to send the guest a WhatsApp thank-you message with the Config `googleWriteReviewUrl` link.
-- Confirmed bookings only (`INVALID_STATUS` otherwise). A blank `googleWriteReviewUrl` gives `NO_REVIEW_URL`, and a booking without a valid mobile gives `INVALID_PHONE`.
+- Confirmed or completed bookings only (`INVALID_STATUS` otherwise). A blank `googleWriteReviewUrl` gives `NO_REVIEW_URL`, and a booking without a valid mobile gives `INVALID_PHONE`.
 - Posts the Telegram notice "Review request sent by <staff>" and writes a Log row.
+
+### Import old bookings and leads
+
+The staff app reads the old spreadsheet, maps its columns to the field names below, asks for a preview, lets staff correct rows, then commits the good ones. Nothing in this section messages a guest. Every action here gives `NOT_SET_UP` until `migrateSheets()` has been run.
+
+**Booking fields:** `name`, `phone`, `email`, `checkIn`, `checkOut` (or `nights`), `guests`, `package` (id or name), `bookingType` (stay | event), `eventType`, `totalAmount`, `advancePaid`, `balancePaid`, `balanceMethod`, `status`, `notes`.
+**Lead fields:** `name`, `phone`, `email`, `enquiryDate`, `interest`, `packageId` (id or name), `eventType`, `preferredDate`, `guests`, `budget`, `source`, `status`, `followUpDate`, `assignedTo`, `notes`.
+
+#### staffImportPreview (writes nothing)
+
+```json
+{ "action": "staffImportPreview", "staffToken": "…", "kind": "bookings", "dateFormat": "auto",
+  "rows": [{ "name": "Ravi Kumar", "phone": "+91 98765 11111", "checkIn": "14/11/2025", "checkOut": "16/11/2025",
+             "package": "royal estate", "totalAmount": "₹50,000/-", "advancePaid": "10,000", "balancePaid": "40000", "status": "paid" }] }
+→ { "ok": true, "kind": "bookings", "dateFormat": "auto", "summary": { "ok": 0, "fixed": 1, "error": 0 }, "warnings": [],
+    "rows": [{ "index": 0, "state": "fixed", "errors": [],
+      "fixes": ["phone \"+91 98765 11111\" read as 9876511111", "check-in \"14/11/2025\" read as 2025-11-14", "…"],
+      "normalized": { "name": "Ravi Kumar", "phone": "9876511111", "email": "", "checkIn": "2025-11-14", "checkOut": "2025-11-16",
+        "nights": 2, "guests": "", "package": "whole", "bookingType": "stay", "eventType": "", "totalAmount": 50000,
+        "advancePaid": 10000, "balancePaid": 40000, "balanceMethod": "", "status": "COMPLETED", "notes": "" } }] }
+```
+
+- `state` is `ok` (nothing changed), `fixed` (see `fixes`) or `error` (see `errors`; the row cannot be imported). `index` counts from 0. Row numbers inside messages count from 1.
+- At most 500 rows per call (`TOO_MANY_ROWS`). `kind` is `bookings` or `leads` (`INVALID_KIND`).
+- **Dates:** `2026-11-14`, `14/11/2026`, `14-11-26`, `14 Nov 2026`, `Nov 14 2026` and Google Sheets date serials. `dateFormat` is `auto`, `DMY` or `MDY`. With `auto` the day comes first, unless only month first is possible; then `warnings` says so, because the whole list may be month first. A chosen `DMY` or `MDY` is strict. A date without a year is an error. Stays over 60 nights are an error (usually a misread date).
+- **Phone:** the first valid Indian mobile in the cell. An invalid phone is an error unless the row has an email.
+- **Amounts:** ₹, Rs, commas, spaces and `/-` are removed. A blank total becomes the sum of the amounts paid (past rows only; a future booking needs a total).
+- **Package:** matched by id or name in the Packages tab (inactive packages too), ignoring case and spaces. The start of a name is enough when only one package fits. "Whole Resort" still means `whole`.
+- **Booking status:** paid, confirmed, booked or advance → `CONFIRMED` if the check-out is today or later, `COMPLETED` if it is past. Cancelled → `CANCELLED`. Enquiry, pending, hold, tentative or unpaid → error "use the leads import". Blank → `COMPLETED` for past rows, an error for future ones.
+- **Overlaps:** a `CONFIRMED` row must not clash with an active booking, a manual block or another row in the same list. The error names the clash. When two rows clash with each other, both get the error: remove one and preview again. Past rows are not checked.
+- **Duplicates:** the same phone (or email, when there is no phone) with the same check-in in Bookings, or the same enquiry date in Leads, or an earlier row in the list. The error starts with "duplicate". EXPIRED and REJECTED bookings do not count, because that guest may have booked by phone later.
+- **Leads** are read loosely. An unknown source, status or package, or an unreadable preferred date, budget or follow-up date, goes to `notes` and the row is still imported. An unreadable or future `enquiryDate` is an error.
+- Text that does not fit its own column (a second phone number, "8+2" guests, …) is added to `notes`, so nothing is lost.
+
+#### staffImportCommit
+
+```json
+{ "action": "staffImportCommit", "staffToken": "…", "kind": "bookings", "batchLabel": "Old bookings 2024-25", "rows": [ { …normalized… } ] }
+→ { "ok": true, "batchId": "IMP-20261223-1630-9f3a", "imported": 118, "blocking": 6,
+    "skipped": [{ "index": 4, "reason": "dates not free: clashes with CONFIRMED booking BK-… (Asha)" }] }
+```
+
+- Send the `normalized` objects of the `ok` and `fixed` rows. Every row is checked again under the lock, because dates may have been taken since the preview. Rows that now fail are skipped. `skipped[].index` is the position in the `rows` you sent.
+- `blocking` is the number of future bookings that now block dates. When nothing could be imported, `imported` is 0 and `batchId` is null.
+- Imported bookings have source `import`, no hold and no pay link. Leads keep their own source.
+- One Telegram notice per batch, nothing per row, and one Log line.
+
+#### staffImportBatches / staffImportUndo
+
+```json
+{ "action": "staffImportBatches", "staffToken": "…" }
+→ { "ok": true, "batches": [{ "batchId": "IMP-…", "kind": "bookings", "label": "Old bookings 2024-25", "count": 118, "by": "Asha", "at": "…", "remaining": 118, "edited": 1 }] }
+{ "action": "staffImportUndo", "staffToken": "…", "batchId": "IMP-…" }
+→ { "ok": true, "batchId": "IMP-…", "removed": 117, "kept": [{ "id": "BK-…", "name": "Ravi", "reason": "edited since the import" }] }
+```
+
+- `remaining` is how many rows of the batch are still in the sheet, `edited` how many of those changed since the import.
+- Undo deletes only unchanged rows. A row changed in the app or by hand in the Sheet is kept and listed in `kept`. The daily change from CONFIRMED to COMPLETED does not count as a change.
+- Undo then rebuilds the Guests tab and sends one Telegram notice. An unknown batch gives `NOT_FOUND`.
+
+#### staffAddPastBooking
+
+```json
+{ "action": "staffAddPastBooking", "staffToken": "…", "fields": { "name": "Ravi Kumar", "phone": "9876511111", "checkIn": "2025-11-14", "checkOut": "2025-11-16", "package": "whole", "totalAmount": 50000, "advancePaid": 10000, "balancePaid": 40000, "status": "paid" } }
+→ { "ok": true, "booking": { …same as staffBooking… }, "fixes": [], "warnings": [] }
+```
+
+One past or future booking without a pay link, with the same rules as one import row (optional `dateFormat`). Errors: `INVALID_ROW`, `DUPLICATE`, or `DATES_UNAVAILABLE` with `conflict`; `errors` lists every problem. It has no batch, so it cannot be undone with staffImportUndo. An optional `leadId` (next to `fields`) marks that lead `booked` with the new `bookingId`; if the lead cannot be updated the booking still stands and `warnings` says so.
+
+### Leads
+
+```json
+{ "action": "staffLeadSave", "staffToken": "…", "fields": { "name": "Meena", "phone": "9876522222", "interest": "event", "eventType": "birthday", "preferredDate": "2027-02-20", "guests": 40, "source": "instagram", "followUpDate": "2026-12-28" } }
+→ { "ok": true, "created": true, "warnings": [], "lead": { "leadId": "LD-…", "status": "new", "enquiryDate": "2026-12-23", "packageName": "", … } }
+{ "action": "staffLeadSave", "staffToken": "…", "leadId": "LD-…", "fields": { "status": "contacted" } }
+→ { "ok": true, "created": false, "warnings": [], "lead": { … } }
+
+{ "action": "staffLeads", "staffToken": "…", "status": "contacted", "from": "2026-12-01", "to": "2026-12-31" }
+→ { "ok": true, "total": 12, "leads": [ … ] }
+
+{ "action": "staffLeadConvert", "staffToken": "…", "leadId": "LD-…" }
+→ { "ok": true, "leadId": "LD-…", "warnings": [],
+    "fields": { "leadId": "LD-…", "bookingType": "event", "package": "", "eventType": "birthday", "checkIn": "2027-02-20", "checkOut": "2027-02-21", "guests": 40, "name": "Meena", "phone": "9876522222", "note": "" } }
+```
+
+- **staffLeadSave** changes only the fields you send; send "" to clear one. A lead needs a phone or an email. A new lead defaults to status `new`, source `other` and today's enquiry date. Wrong values give `INVALID_ROW` with `errors`. Leads are written to the Log but not announced on Telegram.
+- Values: `interest` stay | event | food | other. `source` instagram | referral | repeat | walkin | phone | whatsapp | other. `status` new | contacted | quoted | booked | lost.
+- **staffLeads**: all filters are optional. `from` and `to` are enquiry dates, both included. Sorted by follow-up date (blank last), then newest.
+- **staffLeadConvert** writes nothing. Prefill the create-link form with `fields` and send `leadId` along with `staffCreateLink`: once the booking exists, the lead becomes `booked` with its `bookingId`. If the lead cannot be updated the booking still stands and `warnings` says so.
+
+### staffGuests
+
+```json
+{ "action": "staffGuests", "staffToken": "…", "query": "ravi" }
+→ { "ok": true, "total": 1, "guests": [{ "phone": "9876511111", "name": "Ravi Kumar", "email": "", "firstSeen": "2024-03-02",
+     "lastStay": "2026-11-14", "visits": 3, "totalSpent": 145000, "source": "instagram", "marketingOk": false, "notes": "" }] }
+```
+
+`query` is part of a name or phone number; leave it out for everyone. Latest stay first, at most 50 (`total` is the full count).
 
 ### Balance rule
 
-`balance` = total − advance received (when CONFIRMED) or − agreed advance (otherwise). `remaining` = balance − balancePaid. The Bookings `balanceAmount` column is kept equal to `balance`.
+`balance` = total − advance received (when CONFIRMED or COMPLETED) or − agreed advance (otherwise). `remaining` = balance − balancePaid. The Bookings `balanceAmount` column is kept equal to `balance`.
 
 ---
 
@@ -376,17 +477,27 @@ Commands from allowed chats: `/pending`, `/list`, `/block YYYY-MM-DD [...] [reas
 
 - Confirm and Reject buttons work as before.
 - Messages use HTML formatting.
-- One-line notices are sent for: link created, updated, hold extended or revived, confirmed (also without advance), rejected, balance collected, cancelled, blocked/unblocked, review request sent, and login lockouts.
+- One-line notices are sent for: link created, updated, hold extended or revived, confirmed (also without advance), rejected, balance collected, cancelled, blocked/unblocked, review request sent, import committed or undone, single past booking added, and login lockouts.
 - Every `reminderMinutes`, payments waiting for confirmation are reminded, up to `reminderMaxCount` times, outside quiet hours.
 
 ---
 
 ## Sheets
 
-**Bookings.** Columns from S onward: addons, addonsTotal, baseTotal, bookingType, eventType, balanceAmount, lastReminderAt, reminderCount, source, linkToken, createdBy, updatedBy, updatedAt, priceNote, isSpecialPrice, advancePaid, balancePaid, balanceMethod, settledAt, settledBy, staffNote, requestId, extraGuests, extraGuestCharge.
+**Bookings.** Columns from S onward: addons, addonsTotal, baseTotal, bookingType, eventType, balanceAmount, lastReminderAt, reminderCount, source, linkToken, createdBy, updatedBy, updatedAt, priceNote, isSpecialPrice, advancePaid, balancePaid, balanceMethod, settledAt, settledBy, staffNote, requestId, extraGuests, extraGuestCharge, importBatchId, importedBy, importedAt, importHash.
 - `total` = baseTotal + extraGuestCharge + addonsTotal (or the special price).
 - `amount` is the advance agreed (what the UPI link charges).
 - Website rows leave most of these columns blank (source blank = web).
+- Status `COMPLETED` is a past stay. It never blocks dates and counts as a visit.
+- `importHash` is a fingerprint of the row as imported. Undo uses it to see whether the row was changed. Do not edit it.
+
+**Leads.** Columns: leadId, createdAt, name, phone, email, enquiryDate, interest, packageId, eventType, preferredDate, guests, budget, source, status, followUpDate, assignedTo, notes, bookingId, importBatchId, updatedAt, updatedBy, importHash.
+
+**Guests.** One row per phone: phone, name, email, firstSeen, lastStay (latest check-in), visits, totalSpent, source, marketingOk, notes, updatedAt.
+- Calculated from Bookings (CONFIRMED and COMPLETED) and Leads. It is updated after every confirmation, cancellation, completed stay, lead and import; **NSG → Rebuild guests list** recalculates everything.
+- Edit only `marketingOk` and `notes` (and any columns you add); the other columns are overwritten. `marketingOk` stays blank until staff record a TRUE, so nobody is opted in by an import.
+- `totalSpent` is the sum of the booking totals. `source` is where the guest first came from.
+- A guest with no bookings or leads left is removed, unless there are notes or marketingOk is TRUE. Bookings and leads without a valid mobile are not listed.
 
 **Staff.** Columns: name, pinHash, active, sessionVersion, lastLogin, failedCount, lockedUntil.
 - Only SHA-256(PIN + STAFF_PEPPER) is stored. Set PINs with the Sheet menu **Staff → Set staff PIN…** or `setStaffPin(name, pin)`.
@@ -427,6 +538,50 @@ Commands from allowed chats: `/pending`, `/list`, `/block YYYY-MM-DD [...] [reas
 
 ---
 
+## Sheet menu and launch tools
+
+Reload the Sheet to see the menus. The editor functions do the same thing without dialogs (results go to the execution log).
+
+| Menu | Editor function | What it does |
+|---|---|---|
+| Staff → Set staff PIN… | `setStaffPin(name, pin)` | Adds a staff member or changes a PIN; signs out that person's old sessions. |
+| NSG → Refresh packages | `refreshPackages()` | Re-reads the Packages tab now and lists any problems. |
+| NSG → Rebuild guests list | `rebuildGuests()` | Recalculates the Guests tab from Bookings and Leads. Keeps `marketingOk` and `notes`. |
+| NSG → Launch check | `launchCheck()` | Lists problems; changes nothing (see below). |
+| NSG → Archive test data (preview) | `archiveTestData()` or `archiveTestData(true)` | Writes the test rows it would move to the **Cleanup_Preview** tab and shows the count. Changes nothing else. |
+| NSG → Archive test data (run) | `archiveTestData(false)` | Asks to confirm, then archives (see below). Running `archiveTestData` from the editor with no argument is always a preview. |
+| NSG → Revoke all staff sessions | `revokeAllStaffSessions()` | Asks to confirm (menu only), then signs every staff member out on every phone. PINs do not change. |
+
+**Test rows.** These are rows in Bookings, Events and ManualBlocks where name, notes, staffNote or reason contains test, demo, mock, sample, dummy, fake or overlap (any case), or the phone is a test phone (9876543210, 9123456780, 9123456781, 9876500001, 9876540000), or createdBy/addedBy is "Demo Staff", or bookingId is BK-DEMO-0001. Check the preview: a real guest whose name contains one of these words (for example "Demoz") would match. Rename that row before running.
+
+**Archive (run).** Under the script lock it:
+1. Copies every test row to the **Archive_yyyy-MM-dd** tab as plain text. Columns are fromTab, sourceRow, archivedAt, then the source cells. Each source tab starts with a `header` line naming its columns.
+2. Deletes those rows from the source tabs, bottom up.
+3. Clears the Log tab (header kept) and writes one line saying what was archived.
+4. Clears the cached packages, add-ons and reviews, plus the rate limits (`rl_<phone>`, `gbt_<token>`, `srl_<session>`).
+5. Sends one Telegram notice: `Test data archived: <n> rows`.
+
+To undo, copy the rows from the Archive tab back into their tab, in the original column order, leaving out the first three columns.
+
+**Revoke all staff sessions.** This adds 1 to `sessionVersion` on every Staff row and deletes every stored `sess_` session, so a test login on any phone stops working.
+
+**Launch check** reports:
+- Config `upiId`, `payeeName`, `resortAddress`, `checkInTime`, `checkOutTime`, `cancellationPolicy`, `payPageUrl`, `googleReviewUrl` or `googleWriteReviewUrl` that is missing, blank, TBD or a placeholder, or a link that does not start with https://.
+- Active packages with a blank or invalid maxGuests, rates or advance.
+- Reviews named "Sample".
+- Script Properties `BOT_TOKEN`, `ALLOWED_CHAT_IDS`, `WEBHOOK_SECRET`, `WEB_APP_URL` or `STAFF_PEPPER` that are not set. `TURNSTILE_SECRET` only gives a warning. It never shows the values.
+- No active staff member with a PIN.
+- HOLD, PAYMENT_SUBMITTED or CONFIRMED bookings whose check-out date has passed.
+- The missing `expireHolds` trigger (a missing `cleanupStaffSessions` or `completePastBookings` trigger is a warning).
+- Missing import columns, Leads tab or Guests tab (run `migrateSheets()`).
+- Any test rows still present.
+
+**Daily triggers** (`installTriggers()`): `cleanupStaffSessions` and `completePastBookings`. The second one, around 4 am India time, changes CONFIRMED bookings whose check-out is before today to COMPLETED. It changes only the status and messages nobody. A CONFIRMED booking that stays past its check-out for more than a day means this trigger is not running.
+
+**Tests.** Every `test*` function marks what it writes: names start with `TEST ` (the test staff member is `TEST staff`). It deletes its own Bookings, Events, ManualBlocks, Leads, Guests, Staff, Addons and Reviews rows, its import batches, its sessions and its Log lines in a `finally` block. Stay tests book free dates 200 to 300+ days ahead. `runAllTests()` runs them all with Telegram muted, except `testExpireHolds` (the same as the trigger) and `testTelegramPing`, then logs a PASS/FAIL table.
+
+---
+
 ## Error codes
 
 | Code | Meaning |
@@ -445,6 +600,10 @@ Commands from allowed chats: `/pending`, `/list`, `/block YYYY-MM-DD [...] [reas
 | INVALID_STATUS | Action not allowed in the booking's current status |
 | INVALID_AMOUNT / INVALID_METHOD | Bad balance payment |
 | NOT_A_LINK | Action needs a pay-link booking |
+| NOT_SET_UP | Import columns, Leads or Guests tab missing: run `migrateSheets()` |
+| INVALID_KIND / INVALID_DATE_FORMAT / TOO_MANY_ROWS | Import: kind not bookings or leads / dateFormat not auto, DMY or MDY / more than 500 rows |
+| INVALID_ROW | staffAddPastBooking or staffLeadSave: one or more fields are wrong; `errors` lists them |
+| DUPLICATE | staffAddPastBooking: same phone (or email) and check-in already in Bookings |
 | NO_REVIEW_URL | Config googleWriteReviewUrl is blank |
 | MAX_GUESTS | Too many guests; has `maxGuests`, `maxExtraGuests`, `maxTotalGuests` when a package is known |
 | INVALID_PACKAGE | Unknown or inactive package |
