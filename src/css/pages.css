@@ -783,6 +783,7 @@ body.page-status .sticky-mobile-bar {
 .phonepay-top .btn { min-height: 48px; }
 .phonepay-note, .phonepay-help { margin: 0; font-size: 0.95rem; color: var(--text-muted); }
 .phonepay-help { margin-top: var(--space-2); text-align: left; }
+.phonepay-name { margin: 0; }
 .phonepay-steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--space-2); }
 .phonepay-steps li { padding-left: 4px; }
 

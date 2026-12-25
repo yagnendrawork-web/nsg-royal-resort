@@ -59,6 +59,10 @@
       "copy": "Copy number",
       "copied": "Copied",
       "note": "This is a mobile number, not a UPI ID.",
+      "nameNote": "PhonePe will show the name {name}. Please check it before you pay.",
+      "names": {
+        "8885488176": "Gottapu Aruna Naidu"
+      },
       "steps": [
         "Open PhonePe and send {amount} to this mobile number.",
         "Open the payment in PhonePe and copy its UTR number.",

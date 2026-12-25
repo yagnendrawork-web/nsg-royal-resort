@@ -38,12 +38,14 @@ window.NSG = window.NSG || {};
     if (to.type === 'none') {
       return `<div class="phonepay"><p class="phonepay-note">${t.unavailable}</p><a class="btn btn-primary btn-md" href="${waHref()}" target="_blank" rel="noopener noreferrer">${t.whatsapp}</a></div>`;
     }
+    const name = (t.names || {})[to.id]; // account name for this exact number (site.json ui.phonePay.names)
     const money = '₹' + (Number(amount) || 0).toLocaleString('en-IN');
     return `<div class="phonepay">
         <div class="phonepay-top">
           <div><span class="phonepay-label" id="phonepay-label">${t.label}</span><strong class="phonepay-number" id="phonepay-number">${to.id.slice(0, 5)} ${to.id.slice(5)}</strong></div>
           <button type="button" class="btn btn-secondary btn-md" id="phonepay-copy">${t.copy}</button>
         </div>
+        ${name ? `<p class="phonepay-name">${t.nameNote.replace('{name}', `<strong>${name}</strong>`)}</p>` : ''}
         <p class="phonepay-note">${t.note}</p>
         <ol class="phonepay-steps">${(t.steps || []).map((s) => `<li>${s.replace('{amount}', `<strong>${money}</strong>`)}</li>`).join('')}</ol>
       </div>`;
