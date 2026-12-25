@@ -774,6 +774,18 @@ body.page-status .sticky-mobile-bar {
   border: 1px solid var(--line-strong);
 }
 
+/* PhonePe number (until the Sheet holds a real UPI ID); used on book.html and pay.html */
+.phonepay { display: grid; gap: var(--space-4); margin-bottom: var(--space-6); padding: 20px; background: var(--surface-alt); border: 1px solid var(--line-strong); border-radius: var(--r-input); text-align: left; }
+.pay-upi .phonepay { margin-bottom: 0; }
+.phonepay-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.phonepay-label { display: block; font-size: 0.95rem; font-weight: 600; color: var(--text-muted); }
+.phonepay-number { display: block; font-size: clamp(1.7rem, 7.5vw, 2.2rem); line-height: 1.25; letter-spacing: 0.02em; white-space: nowrap; color: var(--heading); user-select: all; }
+.phonepay-top .btn { min-height: 48px; }
+.phonepay-note, .phonepay-help { margin: 0; font-size: 0.95rem; color: var(--text-muted); }
+.phonepay-help { margin-top: var(--space-2); text-align: left; }
+.phonepay-steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--space-2); }
+.phonepay-steps li { padding-left: 4px; }
+
 .payment-error-alert {
   background-color: rgba(179, 56, 44, 0.1);
   border: 1px solid var(--err);

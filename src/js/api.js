@@ -746,7 +746,7 @@ window.NSG = window.NSG || {};
           payment: {
             mode: (json.payment && json.payment.mode) || 'upi',
             // The backend may send only upiLink; read the payee UPI ID from its pa= parameter
-            upiId: (json.payment && json.payment.upiId) || upiIdFromLink(upiLink) || 'nsgresort@upi',
+            upiId: (json.payment && json.payment.upiId) || upiIdFromLink(upiLink) || '',
             payeeName: (json.payment && json.payment.payeeName) || 'NSG Royal Resort',
             upiLink: upiLink,
             note: (json.payment && json.payment.note) || `Booking ${json.bookingId}`

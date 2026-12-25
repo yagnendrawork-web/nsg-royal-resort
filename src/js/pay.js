@@ -95,29 +95,33 @@ window.NSG = window.NSG || {};
     setSteps(0, 0);
     title.textContent = fill(t.greeting, { name: b.firstName });
     const phone = matchMedia('(max-width: 768px)').matches;
+    const to = window.NSG.Payment.payTo(pay);
+    const isUpi = to.type === 'upi';
+    const pp = (window.NSG.UI && window.NSG.UI.phonePay) || {};
     app.innerHTML = `<p class="pay-intro">${esc(t.intro)}</p>${summaryCard(b)}${includedRow()}${reviewsSlot(b)}
       ${moneyBlock(b, bigLine(t.payNow, b.advance))}
       <div class="pay-ring" id="pay-ring"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="20"/><circle cx="24" cy="24" r="20" id="pay-ring-arc"/></svg><span id="pay-ring-text"></span></div>
       <label class="pay-policy"><input type="checkbox" id="pay-policy"><span>${esc(t.policyLabel)} <a href="policies.html#cancellation" target="_blank" rel="noopener">${esc(t.policyLink)}</a></span></label>
       <section class="pay-card pay-upi">
-        ${phone && pay.upiLink
-          ? `<a class="btn btn-primary btn-lg pay-upi-btn" href="${esc(pay.upiLink)}">${icon('i-upi')}${esc(fill(t.payBtn, { amount: inr(pay.amount || b.advance) }))}</a>`
+        ${!isUpi ? window.NSG.Payment.phoneHtml(to, pay.amount || b.advance) : `${phone && to.link
+          ? `<a class="btn btn-primary btn-lg pay-upi-btn" href="${esc(to.link)}">${icon('i-upi')}${esc(fill(t.payBtn, { amount: inr(pay.amount || b.advance) }))}</a>`
           : `<div class="pay-qr" id="pay-qr"></div><p class="pay-qr-caption">${esc(t.scanPrompt)}</p>`}
-        <div class="pay-upi-id"><span>${esc(t.upiIdLabel)}</span><code>${esc(pay.upiId)}</code><button type="button" class="btn btn-secondary btn-sm" id="pay-copy-upi">${icon('i-copy', 16)}${esc(t.copyUpi)}</button></div>
-        <ol class="pay-mini">${(t.miniSteps || []).map((s, i) => `<li><span>${i + 1}</span>${esc(s)}</li>`).join('')}</ol>
+        <div class="pay-upi-id"><span>${esc(t.upiIdLabel)}</span><code>${esc(to.id)}</code><button type="button" class="btn btn-secondary btn-sm" id="pay-copy-upi">${icon('i-copy', 16)}${esc(t.copyUpi)}</button></div>
+        <ol class="pay-mini">${(t.miniSteps || []).map((s, i) => `<li><span>${i + 1}</span>${esc(s)}</li>`).join('')}</ol>`}
         <form id="pay-utr-form" novalidate>
           <label class="form-label" for="pay-utr">${esc(t.utrLabel)}</label>
           <input class="form-input" id="pay-utr" inputmode="numeric" autocomplete="off" maxlength="22" placeholder="${esc(t.utrExample)}">
           <button type="button" class="pay-link-btn" id="pay-utr-help-toggle" aria-expanded="false">${esc(t.utrHelpToggle)}</button>
-          <div class="pay-utr-help" id="pay-utr-help" hidden>${utrPicture}<p>${esc(t.utrHelp)}</p></div>
+          <div class="pay-utr-help" id="pay-utr-help" hidden>${utrPicture}<p>${esc(isUpi ? t.utrHelp : pp.utrHelp)}</p></div>
           <p class="form-error pay-error" id="pay-utr-error" role="alert"></p>
           <button type="submit" class="btn btn-primary btn-lg" id="pay-submit">${esc(t.submitUtr)}</button>
         </form>
       </section>`;
-    if (!phone && pay.upiLink && window.NSG.Payment) {
-      window.NSG.Payment.loadQr().then(() => { const q = $('pay-qr'); if (q) q.innerHTML = window.NSG.Payment.qrHtml(pay.upiLink); }, () => {});
+    if (!phone && to.link) {
+      window.NSG.Payment.loadQr().then(() => { const q = $('pay-qr'); if (q) q.innerHTML = window.NSG.Payment.qrHtml(to.link); }, () => {});
     }
-    $('pay-copy-upi').addEventListener('click', (e) => copy(pay.upiId || '', e.currentTarget, t.copyUpi));
+    if (isUpi) $('pay-copy-upi').addEventListener('click', (e) => copy(to.id, e.currentTarget, t.copyUpi));
+    else window.NSG.Payment.bindPhone(app, to);
     $('pay-utr-help-toggle').addEventListener('click', (e) => {
       const box = $('pay-utr-help');
       box.hidden = !box.hidden;

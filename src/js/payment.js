@@ -20,6 +20,46 @@ window.NSG = window.NSG || {};
       document.head.appendChild(script);
     });
   }
+  // The Sheet's Config "upiId" may hold a real UPI ID (name@bank: QR + pay button) or, until there is one,
+  // a 10-digit PhonePe mobile number (guest pays to the number and enters the UTR). Anything else -> 'none'.
+  function payTo(payment) {
+    const raw = String((payment && payment.upiId) || '').trim();
+    if (/^[\w.\-]+@[A-Za-z][\w.\-]*$/.test(raw)) return { type: 'upi', id: raw, link: payment.upiLink || '' };
+    const m = /^(?:\+?91|0)?([6-9]\d{9})$/.exec(raw.replace(/[\s\-()]/g, ''));
+    return m ? { type: 'phone', id: m[1], link: '' } : { type: 'none', id: '', link: '' };
+  }
+  const phoneText = () => (window.NSG.UI && window.NSG.UI.phonePay) || {};
+  const waHref = () => {
+    const n = String((window.NSG.CONFIG || {}).WHATSAPP || '');
+    return /^\d{10,15}$/.test(n) ? 'https://wa.me/' + n : 'contact.html';
+  };
+  function phoneHtml(to, amount) {
+    const t = phoneText();
+    if (to.type === 'none') {
+      return `<div class="phonepay"><p class="phonepay-note">${t.unavailable}</p><a class="btn btn-primary btn-md" href="${waHref()}" target="_blank" rel="noopener noreferrer">${t.whatsapp}</a></div>`;
+    }
+    const money = '₹' + (Number(amount) || 0).toLocaleString('en-IN');
+    return `<div class="phonepay">
+        <div class="phonepay-top">
+          <div><span class="phonepay-label" id="phonepay-label">${t.label}</span><strong class="phonepay-number" id="phonepay-number">${to.id.slice(0, 5)} ${to.id.slice(5)}</strong></div>
+          <button type="button" class="btn btn-secondary btn-md" id="phonepay-copy">${t.copy}</button>
+        </div>
+        <p class="phonepay-note">${t.note}</p>
+        <ol class="phonepay-steps">${(t.steps || []).map((s) => `<li>${s.replace('{amount}', `<strong>${money}</strong>`)}</li>`).join('')}</ol>
+      </div>`;
+  }
+  function bindPhone(root, to) {
+    const btn = root.querySelector('#phonepay-copy');
+    if (!btn) return;
+    const t = phoneText();
+    btn.addEventListener('click', () => {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) return;
+      navigator.clipboard.writeText(to.id).then(() => {
+        btn.textContent = t.copied;
+        setTimeout(() => { btn.textContent = t.copy; }, 2000);
+      }, () => {});
+    });
+  }
   class PaymentHandler {
     constructor(container, options = {}) {
       this.container = container;
@@ -35,11 +75,13 @@ window.NSG = window.NSG || {};
     }
     async init() {
       this.render();
-      try {
-        await loadQrCodeLib();
-        this.renderQrCode();
-      } catch (err) {
-        console.warn('Could not load QR library:', err);
+      if (this.to.type === 'upi') {
+        try {
+          await loadQrCodeLib();
+          this.renderQrCode();
+        } catch (err) {
+          console.warn('Could not load QR library:', err);
+        }
       }
       this.startCountdown();
     }
@@ -47,8 +89,10 @@ window.NSG = window.NSG || {};
       const b = this.booking;
       const payment = b.payment || {};
       const amount = b.amount || 0;
-      const upiId = payment.upiId || 'nsgresort@upi';
-      const upiLink = payment.upiLink || '';
+      this.to = payTo(payment);
+      const upiId = this.to.id;
+      const upiLink = this.to.link;
+      const reviews = '<div class="rv-pay" data-reviews="strip card" data-featured data-topic-from="bookingType" aria-live="off"></div>';
       this.container.innerHTML = `
         <div class="payment-card">
           <div class="payment-header">
@@ -69,8 +113,8 @@ window.NSG = window.NSG || {};
           <div id="hold-warning" class="hold-warning" style="display:none;">
             Less than 3 minutes remaining on this hold! Please submit your payment reference.
           </div>
-          <!-- QR & UPI Details -->
-          <div class="upi-payment-layout">
+          <!-- PhonePe number, or QR & UPI ID -->
+          ${this.to.type !== 'upi' ? phoneHtml(this.to, amount) + reviews : `<div class="upi-payment-layout">
             <div class="qr-box">
               <div id="upi-qr-container" class="qr-canvas-wrapper" aria-label="UPI Payment QR Code">
                 <div class="qr-loading nsg-loading">${window.NSG.loader ? window.NSG.loader('sm') : ''}<p>Generating secure QR...</p></div>
@@ -87,7 +131,7 @@ window.NSG = window.NSG || {};
                   </button>
                 </div>
               </div>
-              <div class="rv-pay" data-reviews="strip card" data-featured data-topic-from="bookingType" aria-live="off"></div>
+              ${reviews}
               ${
                 upiLink
                   ? `<div class="upi-mobile-pay">
@@ -102,12 +146,12 @@ window.NSG = window.NSG || {};
                   : ''
               }
             </div>
-          </div>
+          </div>`}
           <!-- UTR Submission Form -->
           <form class="utr-form" id="utr-form" novalidate>
             <div class="form-group" id="utr-group">
               <label for="utr-input" class="form-label">
-                UPI Reference / UTR Number <span style="color:var(--err)">*</span>
+                ${this.to.type === 'phone' ? phoneText().utrLabel : 'UPI Reference / UTR Number'} <span style="color:var(--err)">*</span>
               </label>
               <input
                 type="text"
@@ -120,6 +164,7 @@ window.NSG = window.NSG || {};
                 maxlength="22"
               >
               <span class="form-error" id="utr-error">Please enter a valid 8 to 22 character UTR.</span>
+              ${this.to.type === 'phone' ? `<p class="phonepay-help">${phoneText().utrHelp}</p>` : ''}
             </div>
             <div id="payment-submit-error" class="payment-error-alert" style="display:none;" role="alert"></div>
             <button type="submit" class="btn btn-primary btn-lg" id="btn-submit-utr" style="width:100%;">
@@ -133,6 +178,7 @@ window.NSG = window.NSG || {};
           </div>
         </div>
       `;
+      bindPhone(this.container, this.to);
       const copyBtn = this.container.querySelector('#btn-copy-upi');
       if (copyBtn) {
         copyBtn.addEventListener('click', () => {
@@ -257,9 +303,12 @@ window.NSG = window.NSG || {};
     }
   }
   window.NSG.PaymentHandler = PaymentHandler;
-  // Shared with pay.js: the lazy QR library and QR markup for a UPI link
+  // Shared with pay.js: who to pay, the PhonePe number block, the lazy QR library and QR markup
   window.NSG.Payment = {
     loadQr: loadQrCodeLib,
+    payTo: payTo,
+    phoneHtml: phoneHtml,
+    bindPhone: bindPhone,
     qrHtml: function (link) {
       try {
         const qr = window.qrcode(0, 'M');

@@ -54,6 +54,21 @@
     ]
   },
   "ui": {
+    "phonePay": {
+      "label": "Pay to this PhonePe number",
+      "copy": "Copy number",
+      "copied": "Copied",
+      "note": "This is a mobile number, not a UPI ID.",
+      "steps": [
+        "Open PhonePe and send {amount} to this mobile number.",
+        "Open the payment in PhonePe and copy its UTR number.",
+        "Enter the UTR number below and submit it."
+      ],
+      "utrLabel": "UTR number from PhonePe",
+      "utrHelp": "In PhonePe, open History and tap this payment. The 12-digit UTR number is in the payment details.",
+      "unavailable": "Our payment number is not showing right now. Please message us on WhatsApp before you pay.",
+      "whatsapp": "Message us on WhatsApp"
+    },
     "buttons": {
       "checkAvailability": "Check availability",
       "planEvent": "Plan your event",

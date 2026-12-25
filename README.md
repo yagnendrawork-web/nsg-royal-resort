@@ -74,7 +74,7 @@ These are **not** in this repo. They come live from the Google Sheet through the
 | **Packages** | Package names, rates (weekday/weekend), advance, guests, extra-guest fee, bedrooms, what's included, order, `active`, `popular` | Within 5 minutes, or at once with **NSG → Refresh packages** (visitors' browsers may show the previous prices for a moment while the fresh copy loads) |
 | **Addons** | Food packages, travel and car extras: `id, category (food/travel/car/…), name, description, unit (flat/per_guest/per_night/per_qty), price, minQty, maxQty, active, confirmRequired, slot, details, order` | Within 5 minutes |
 | **Reviews** | Guest reviews: set `approved` to TRUE to publish, `featured` to TRUE to pin | Within 10 minutes |
-| **Config** | UPI ID and payee name, check-in/out times, cancellation policy, minimum nights, hold times, `payPageUrl`, Google rating, review count and links, reminder timing | Within a few minutes (some values are cached with the package info) |
+| **Config** | `upiId` (a real UPI ID like `name@bank` shows the QR code and pay button; a 10-digit PhonePe number shows "Pay to this PhonePe number" instead), payee name, check-in/out times, cancellation policy, minimum nights, hold times, `payPageUrl`, Google rating, review count and links, reminder timing | Within a few minutes (some values are cached with the package info) |
 | **ManualBlocks** | Dates blocked by staff (also via the staff app or Telegram `/block`) | Within a few minutes |
 | **Bookings**, **Staff** | Booking records; staff names and PIN hashes (set PINs with **Staff → Set staff PIN…**) | n/a |
 
